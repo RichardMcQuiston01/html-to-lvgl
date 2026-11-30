@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **A WebAssembly build of LVGL, as the editor's M5 spike (`spike/wasm/`, not part of the npm package).** The result is a pass: the render program's own `main.c` built with Emscripten gives the same pixels on all 36 golden pages, and a small in-process API (`api.c`) renders a page in about 2.5 ms in one live instance, in Node and in Chromium, from about 450 KB gzipped, with a font, a PNG and components loaded from memory. A CI job runs the checks. The decision (add a `WasmRenderer` to the editor behind the existing `Renderer` interface and keep the render program as the reference) is in [EDITOR.md](EDITOR.md#spike-result-m5); nothing in the converter or the editor changes yet.
+
 ## [0.11.0] - 2026-11-18
 
 A visual editor for pages now exists in the repository (`editor/`; it is not part of the npm package), and the converter gained what it needs, so this is a minor bump: sidecar version 2 (add and move widgets), widget boxes and any-size rendering in the render program, and a sidecar save API in the preview server. Generated output for existing pages and existing sidecars does not change.
