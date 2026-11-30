@@ -76,6 +76,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # Outside the checkout on purpose: the repository's package.json says "type": "module", which makes
+      # Node load Emscripten's CommonJS-style render.js as an ES module and fail on `require`.
+      - run: echo "WASM_BUILD=$RUNNER_TEMP/build-wasm" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -99,21 +102,21 @@ jobs:
       - name: Build LVGL for WebAssembly
         run: |
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
-          emcmake cmake -S spike/wasm -B build-wasm -DLVGL_DIR="$GITHUB_WORKSPACE/lvgl" -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-wasm -j"$(nproc)"
+          emcmake cmake -S spike/wasm -B "$WASM_BUILD" -DLVGL_DIR="$GITHUB_WORKSPACE/lvgl" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$WASM_BUILD" -j"$(nproc)"
       - name: Same pixels as the native render program (unchanged main.c under Node)
-        run: node spike/wasm/compare.mjs --native build-native/render --wasm build-wasm/render.js
+        run: node spike/wasm/compare.mjs --native build-native/render --wasm "$WASM_BUILD/render.js"
       - name: In-process renderer - fidelity, frame time, memory, assets, boxes
         run: |
           node_modules/.bin/lv_font_conv --font /usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf \
             --size 28 --bpp 4 --range 0x20-0x7F --format bin --no-compress -o "$RUNNER_TEMP/liberation_bold_28.bin"
-          node spike/wasm/bench.mjs --module build-wasm/lvgl_preview.js --native build-native/render --font "$RUNNER_TEMP/liberation_bold_28.bin"
+          node spike/wasm/bench.mjs --module "$WASM_BUILD/lvgl_preview.js" --native build-native/render --font "$RUNNER_TEMP/liberation_bold_28.bin"
       - run: npx playwright install --with-deps chromium
       - name: In-process renderer in a real browser
-        run: node spike/wasm/browser-check.mjs --build build-wasm
+        run: node spike/wasm/browser-check.mjs --build "$WASM_BUILD"
       - name: Bundle size (budget 3 MB gzipped, wasm plus glue)
         run: |
-          total=$(cat build-wasm/lvgl_preview.wasm build-wasm/lvgl_preview.js | gzip -9 | wc -c)
+          total=$(cat "$WASM_BUILD/lvgl_preview.wasm" "$WASM_BUILD/lvgl_preview.js" | gzip -9 | wc -c)
           echo "wasm plus glue, gzipped: $total bytes"
           test "$total" -lt 3145728
 

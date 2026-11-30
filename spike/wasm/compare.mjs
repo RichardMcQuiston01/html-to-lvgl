@@ -68,7 +68,9 @@ function run(command, testCase, outPath) {
   const started = process.hrtime.bigint();
   const result = spawnSync(command[0], [...command.slice(1), page, outPath, ...rest], { encoding: 'utf8' });
   const milliseconds = Number(process.hrtime.bigint() - started) / 1e6;
-  return { ok: result.status === 0, milliseconds, stderr: result.stderr ?? '' };
+  // A crash can dump a whole generated source file to stderr; the cause is at the end.
+  const stderr = (result.stderr ?? '').trim();
+  return { ok: result.status === 0, milliseconds, stderr: stderr.length > 400 ? `...${stderr.slice(-400)}` : stderr };
 }
 
 const work = mkdtempSync(join(tmpdir(), 'wasm-compare-'));

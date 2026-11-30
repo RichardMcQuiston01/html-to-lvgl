@@ -48,5 +48,9 @@ node spike/wasm/browser-check.mjs --build /tmp/wasm      # E2E_CHROMIUM=<path> i
 - **Fonts and images are registered once per instance.** The XML runtime has no
   way to replace a registered font or image; a new version needs a new instance.
   Components are different: staging one again replaces it.
+- **Build the wasm outside the repository.** The repository's `package.json` says
+  `"type": "module"`, so Node loads the `render.js` that Emscripten writes for the
+  `render_wasm` target (CommonJS-style, it calls `require`) as an ES module and it fails
+  with "require is not defined". CI builds into `$RUNNER_TEMP`; the commands above use `/tmp`.
 - A view gets the theme's 2 px border unless the page says `style_border_width="0"`;
   a pixel probe in a test must allow for it.
