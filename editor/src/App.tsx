@@ -6,10 +6,12 @@ import { PropertiesPanel } from './components/PropertiesPanel';
 import { Toolbar, type ApiState, type SaveState } from './components/Toolbar';
 import { TreePanel } from './components/TreePanel';
 import { EXAMPLE_FILE_NAME, EXAMPLE_IR } from './example';
-import { checkHealth, fetchSidecar, renderIr, saveSidecar } from './lib/api';
+import { checkHealth, fetchSidecar, saveSidecar } from './lib/api';
 import { isFlex, layoutInfo, planDrag } from './lib/geometry';
 import { canRedo, canUndo, createHistory, pushHistory, redoHistory, undoHistory, type History } from './lib/history';
 import { designSize, parseIrText } from './lib/irFile';
+import { chooseRenderer, createApiRenderer, readEnginePreference, type Renderer } from './lib/renderer';
+import { loadWasmRenderer } from './lib/wasmRenderer';
 import { ancestorIds, flattenTree, idsByName, ROOT_ID, visibleRows, type TreeRow } from './lib/irTree';
 import {
   addedNames, addOperations, allNames, effectiveView, insertionPoint, movedNames, planDrop, planStep, positionOf, withAddedWidgets, withOperation, withoutAddedWidget,
@@ -48,6 +50,9 @@ export function App() {
   const [parseErrors, setParseErrors] = useState<string[]>([]);
   const [render, setRender] = useState<RenderState>({ status: 'idle' });
   const [apiState, setApiState] = useState<ApiState>('checking');
+  /** Who draws the picture: LVGL in WebAssembly in this page, or the preview API's render program. Null until chosen. */
+  const [renderer, setRenderer] = useState<Renderer | null>(null);
+  const [rendererNote, setRendererNote] = useState<string | null>(null);
   /** The selected widget. A named widget is followed by name, so it stays selected when a move changes its place in the tree. */
   const [selection, setSelection] = useState<{ id: string; name: string | null } | null>(null);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
@@ -83,8 +88,23 @@ export function App() {
   const selectedId = selectedRow?.id ?? null;
   const selectedName = selectedRow?.name ?? null;
 
+  // Choose the renderer once: WebAssembly when its files are served, else the preview API (`?engine=api|wasm` forces one).
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const choice = await chooseRenderer(readEnginePreference(window.location.search), () => loadWasmRenderer(), createApiRenderer());
+      if (cancelled) return;
+      setRenderer(choice.renderer);
+      setRendererNote(choice.note);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // Render whenever the IR or the edits change. A newer request cancels the one in flight.
   useEffect(() => {
+    if (renderer === null) return undefined;
     const controller = new AbortController();
     const timer = setTimeout(() => {
       setRender((current) => ({
@@ -92,9 +112,10 @@ export function App() {
         previous: current.status === 'ready' ? current.response : current.status === 'loading' ? current.previous : null,
       }));
       void (async () => {
-        const result = await renderIr(ir, designSize(ir, DEFAULT_SIZE), { signal: controller.signal, sidecar });
+        const result = await renderer.render(ir, designSize(ir, DEFAULT_SIZE), { signal: controller.signal, sidecar });
         if (controller.signal.aborted) return;
-        setApiState(result.ok || result.failure.code !== 'preview_api_unreachable' ? 'online' : 'offline');
+        // Only the API renderer says anything about the API; the health check below covers saving.
+        if (renderer.engine === 'api') setApiState(result.ok || result.failure.code !== 'preview_api_unreachable' ? 'online' : 'offline');
         setRender(result.ok ? { status: 'ready', response: result.value } : { status: 'error', failure: result.failure });
       })();
     }, RENDER_DELAY_MS);
@@ -102,7 +123,7 @@ export function App() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [ir, sidecar]);
+  }, [ir, sidecar, renderer]);
 
   // Is the preview API there at all? (A render failure above also updates this.)
   useEffect(() => {
@@ -420,6 +441,8 @@ export function App() {
       <Toolbar
         fileName={fileName}
         apiState={apiState}
+        engine={renderer?.engine ?? null}
+        engineNote={rendererNote}
         zoom={zoom}
         canUndo={canUndo(history)}
         canRedo={canRedo(history)}

@@ -7,4 +7,10 @@ html2lvgl --build-render && html2lvgl --preview-api --workspace .   # terminal 1
 cd editor && npm ci && npm run dev                    # terminal 2
 ```
 
-This directory is not part of the published npm package.
+Optionally, draw with LVGL in WebAssembly in the page instead of through the preview API (needs Emscripten; see [Running the editor](../EDITOR.md#running-the-editor)):
+
+```bash
+npm run build:wasm   # writes public/wasm/; then npm run dev or npm run build
+```
+
+`?engine=api` or `?engine=wasm` in the editor's URL forces one engine. This directory is not part of the published npm package.

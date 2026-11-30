@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "generate:types": "node scripts/generate-types.mjs",
-    "e2e": "node e2e/smoke.mjs"
+    "e2e": "node e2e/smoke.mjs",
+    "build:wasm": "node scripts/build-wasm.mjs"
   },
   "dependencies": {
     "react": "^19.3.1",

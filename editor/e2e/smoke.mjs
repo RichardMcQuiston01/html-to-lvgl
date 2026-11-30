@@ -6,7 +6,10 @@
  * HTML2LVGL_RENDER_BIN), and Playwright with Chromium installed in the repo
  * root (`npx playwright install chromium`).
  *
- * Optional: E2E_SCREENSHOT=<file.png> saves a screenshot of the final state;
+ * Optional: E2E_ENGINE=wasm draws the pictures with LVGL in WebAssembly in the
+ * page (build it first: `npm run build:wasm`, then `npm run build`), so every
+ * step below, including the pixel checks, runs against that engine; the default
+ * is the preview API's render program. E2E_SCREENSHOT=<file.png> saves a screenshot of the final state;
  * E2E_CHROMIUM=<path> uses that browser binary instead of Playwright's own;
  * E2E_API_PORT / E2E_WEB_PORT change the ports (18787 / 14173).
  */
@@ -27,6 +30,8 @@ const apiPort = Number(process.env.E2E_API_PORT ?? 18787);
 const webPort = Number(process.env.E2E_WEB_PORT ?? 14173);
 const apiUrl = `http://127.0.0.1:${apiPort}`;
 const webUrl = `http://127.0.0.1:${webPort}`;
+/** Which engine draws the pictures; pinned in the URL so a local WebAssembly build does not change what the default run covers. */
+const engine = process.env.E2E_ENGINE === 'wasm' ? 'wasm' : 'api';
 
 /** @type {import('node:child_process').ChildProcess[]} */
 const children = [];
@@ -91,7 +96,7 @@ try {
   const errors = [];
   page.on('pageerror', (err) => errors.push(err.message));
   page.on('console', (msg) => { if (msg.type() === 'error') errors.push(msg.text()); });
-  await page.goto(webUrl);
+  await page.goto(`${webUrl}/?engine=${engine}`);
 
   const canvas = page.getByTestId('canvas');
   const zoom = Number(await page.getByTestId('zoom').inputValue());
@@ -100,6 +105,11 @@ try {
     assert.ok(rect, 'the canvas has no box');
     await page.mouse.click(rect.x + x * zoom, rect.y + y * zoom);
   };
+
+  await step(`the renderer is ${engine === 'wasm' ? 'LVGL in WebAssembly' : 'the preview API\'s render program'}`, async () => {
+    await page.locator(`[data-testid="engine-badge"][data-engine="${engine}"]`).waitFor({ timeout: 15000 });
+    await page.getByText(engine === 'wasm' ? 'Renderer: WebAssembly' : 'Renderer: render program').waitFor({ timeout: 2000 });
+  });
 
   await step('the example renders and the preview API shows as online', async () => {
     await canvas.locator('img').waitFor({ timeout: 15000 });

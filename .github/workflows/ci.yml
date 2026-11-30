@@ -114,6 +114,16 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - name: In-process renderer in a real browser
         run: node spike/wasm/browser-check.mjs --build "$WASM_BUILD"
+      # The whole editor browser test with the pictures drawn by WebAssembly in the page; the native
+      # render program is only the reference the test takes box positions from.
+      - name: Editor browser test on the WebAssembly renderer
+        run: |
+          mkdir -p editor/public/wasm
+          cp "$WASM_BUILD/lvgl_preview.js" "$WASM_BUILD/lvgl_preview.wasm" editor/public/wasm/
+          npm ci
+          npm run build
+          HTML2LVGL_RENDER_BIN="$GITHUB_WORKSPACE/build-native/render" E2E_ENGINE=wasm npm run e2e
+        working-directory: editor
       - name: Bundle size (budget 3 MB gzipped, wasm plus glue)
         run: |
           total=$(cat "$WASM_BUILD/lvgl_preview.wasm" "$WASM_BUILD/lvgl_preview.js" | gzip -9 | wc -c)
