@@ -107,8 +107,8 @@ try {
   };
 
   await step(`the renderer is ${engine === 'wasm' ? 'LVGL in WebAssembly' : 'the preview API\'s render program'}`, async () => {
-    await page.locator(`[data-testid="engine-badge"][data-engine="${engine}"]`).waitFor({ timeout: 15000 });
-    await page.getByText(engine === 'wasm' ? 'Renderer: WebAssembly' : 'Renderer: render program').waitFor({ timeout: 2000 });
+    await page.locator(`[data-testid="engine-badge"][data-engine="${engine}"][data-usable="true"]`).waitFor({ timeout: 15000 });
+    await page.getByText(engine === 'wasm' ? 'Renderer: WebAssembly' : 'Renderer: render program', { exact: true }).waitFor({ timeout: 2000 });
   });
 
   await step('the example renders and the preview API shows as online', async () => {

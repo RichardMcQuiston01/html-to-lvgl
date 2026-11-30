@@ -53,6 +53,8 @@ export function App() {
   /** Who draws the picture: LVGL in WebAssembly in this page, or the preview API's render program. Null until chosen. */
   const [renderer, setRenderer] = useState<Renderer | null>(null);
   const [rendererNote, setRendererNote] = useState<string | null>(null);
+  /** False when WebAssembly was asked for with `?engine=wasm` and could not be loaded. */
+  const [rendererUsable, setRendererUsable] = useState<boolean>(true);
   /** The selected widget. A named widget is followed by name, so it stays selected when a move changes its place in the tree. */
   const [selection, setSelection] = useState<{ id: string; name: string | null } | null>(null);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
@@ -96,6 +98,7 @@ export function App() {
       if (cancelled) return;
       setRenderer(choice.renderer);
       setRendererNote(choice.note);
+      setRendererUsable(choice.usable);
     })();
     return () => {
       cancelled = true;
@@ -443,6 +446,7 @@ export function App() {
         apiState={apiState}
         engine={renderer?.engine ?? null}
         engineNote={rendererNote}
+        engineUsable={rendererUsable}
         zoom={zoom}
         canUndo={canUndo(history)}
         canRedo={canRedo(history)}

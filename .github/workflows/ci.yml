@@ -115,11 +115,11 @@ jobs:
       - name: In-process renderer in a real browser
         run: node spike/wasm/browser-check.mjs --build "$WASM_BUILD"
       # The whole editor browser test with the pictures drawn by WebAssembly in the page; the native
-      # render program is only the reference the test takes box positions from.
+      # render program is only the reference the test takes box positions from. (This step runs in editor/.)
       - name: Editor browser test on the WebAssembly renderer
         run: |
-          mkdir -p editor/public/wasm
-          cp "$WASM_BUILD/lvgl_preview.js" "$WASM_BUILD/lvgl_preview.wasm" editor/public/wasm/
+          mkdir -p public/wasm
+          cp "$WASM_BUILD/lvgl_preview.js" "$WASM_BUILD/lvgl_preview.wasm" public/wasm/
           npm ci
           npm run build
           HTML2LVGL_RENDER_BIN="$GITHUB_WORKSPACE/build-native/render" E2E_ENGINE=wasm npm run e2e

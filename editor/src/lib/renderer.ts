@@ -48,6 +48,8 @@ export function readEnginePreference(search: string): EnginePreference {
 /** The outcome of choosing a renderer: the renderer, and why the WebAssembly one was not used when it was not. */
 export interface RendererChoice {
   renderer: Renderer;
+  /** False when the engine that was asked for could not be loaded and every render will fail with the reason. */
+  usable: boolean;
   /** Set when WebAssembly was preferred or tried and not used; shown to the person, since it is not obvious. */
   note: string | null;
 }
@@ -61,18 +63,19 @@ export interface RendererChoice {
  * @param loadWasm Resolves to a renderer, or rejects with why it cannot be used (missing files, no WebAssembly support).
  */
 export async function chooseRenderer(preference: EnginePreference, loadWasm: () => Promise<Renderer>, apiRenderer: Renderer): Promise<RendererChoice> {
-  if (preference === 'api') return { renderer: apiRenderer, note: null };
+  if (preference === 'api') return { renderer: apiRenderer, usable: true, note: null };
   try {
-    return { renderer: await loadWasm(), note: null };
+    return { renderer: await loadWasm(), usable: true, note: null };
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     if (preference === 'wasm') {
       return {
         renderer: failingRenderer(`the WebAssembly renderer was requested (?engine=wasm) but could not be loaded: ${reason}`),
+        usable: false,
         note: `WebAssembly renderer unavailable: ${reason}`,
       };
     }
-    return { renderer: apiRenderer, note: `using the preview API's render program: ${reason}` };
+    return { renderer: apiRenderer, usable: true, note: `using the preview API's render program: ${reason}` };
   }
 }
 

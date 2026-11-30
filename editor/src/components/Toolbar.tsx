@@ -15,6 +15,8 @@ interface ToolbarProps {
   engine: RendererEngine | null;
   /** Why WebAssembly is not in use, when it was wanted or tried. */
   engineNote: string | null;
+  /** False when the requested engine could not be loaded; the badge then says so. */
+  engineUsable: boolean;
   zoom: number;
   canUndo: boolean;
   canRedo: boolean;
@@ -40,7 +42,7 @@ const API_BADGE: Record<ApiState, { label: string; className: string }> = {
   offline: { label: 'Preview API: offline', className: 'bg-rose-100 text-rose-800 dark:bg-rose-900 dark:text-rose-200' },
 };
 
-export function Toolbar({ fileName, apiState, engine, engineNote, zoom, canUndo, canRedo, editCount, dirty, saveState, onUndo, onRedo, onSave, onRevert, onOpenFile, onLoadExample, onZoomChange }: ToolbarProps) {
+export function Toolbar({ fileName, apiState, engine, engineNote, engineUsable, zoom, canUndo, canRedo, editCount, dirty, saveState, onUndo, onRedo, onSave, onRevert, onOpenFile, onLoadExample, onZoomChange }: ToolbarProps) {
   const fileInput = useRef<HTMLInputElement>(null);
   const badge = API_BADGE[apiState];
   return (
@@ -81,8 +83,9 @@ export function Toolbar({ fileName, apiState, engine, engineNote, zoom, canUndo,
           title={engineNote ?? undefined}
           data-testid="engine-badge"
           data-engine={engine ?? 'none'}
+          data-usable={String(engineUsable)}
         >
-          {engine === null ? 'Renderer: choosing' : engine === 'wasm' ? 'Renderer: WebAssembly' : 'Renderer: render program'}
+          {engine === null ? 'Renderer: choosing' : engine === 'wasm' ? (engineUsable ? 'Renderer: WebAssembly' : 'Renderer: WebAssembly (not loaded)') : 'Renderer: render program'}
         </span>
         <input
           ref={fileInput}

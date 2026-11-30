@@ -17,12 +17,13 @@ describe('readEnginePreference', () => {
 describe('chooseRenderer', () => {
   it('auto uses WebAssembly when it loads', async () => {
     const choice = await chooseRenderer('auto', () => Promise.resolve(wasmRenderer), apiRenderer);
-    expect(choice).toEqual({ renderer: wasmRenderer, note: null });
+    expect(choice).toEqual({ renderer: wasmRenderer, usable: true, note: null });
   });
 
   it('auto falls back to the preview API, and says why', async () => {
     const choice = await chooseRenderer('auto', () => Promise.reject(new Error('/wasm/lvgl_preview.js is not the LVGL module')), apiRenderer);
     expect(choice.renderer).toBe(apiRenderer);
+    expect(choice.usable).toBe(true);
     expect(choice.note).toContain('is not the LVGL module');
   });
 
@@ -36,6 +37,7 @@ describe('chooseRenderer', () => {
   it('wasm does not fall back: a missing build is a visible failure on the canvas', async () => {
     const choice = await chooseRenderer('wasm', () => Promise.reject(new Error('no build')), apiRenderer);
     expect(choice.renderer).not.toBe(apiRenderer);
+    expect(choice.usable).toBe(false);
     expect(choice.note).toContain('no build');
     const result = await choice.renderer.render({} as IrDocument, { width: 1, height: 1 });
     expect(result.ok).toBe(false);
