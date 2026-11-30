@@ -16,7 +16,7 @@ decision are in [EDITOR.md](../../EDITOR.md#spike-result-m5).
 | `bench.mjs` | Exercises the in-process API under Node: fidelity, other sizes, frame time, memory, boxes, a font, a PNG and a component from memory. |
 | `browser-check.mjs` | Runs the in-process API in Chromium and draws to a canvas. |
 
-CI runs all three scripts (job "LVGL on WebAssembly").
+CI runs all three scripts (job "LVGL on WebAssembly"). The editor uses `api.c` through `editor/src/lib/wasmRenderer.ts`; `npm run build:wasm` in `editor/` builds it for the editor.
 
 ## Building and running
 

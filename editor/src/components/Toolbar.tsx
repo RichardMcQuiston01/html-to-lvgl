@@ -1,4 +1,5 @@
 import { useRef } from 'react';
+import type { RendererEngine } from '../lib/renderer';
 
 export type ApiState = 'checking' | 'online' | 'offline';
 
@@ -10,6 +11,12 @@ export const ZOOM_LEVELS: readonly number[] = [1, 2, 3, 4];
 interface ToolbarProps {
   fileName: string;
   apiState: ApiState;
+  /** Which engine draws the picture; null until it has been chosen. */
+  engine: RendererEngine | null;
+  /** Why WebAssembly is not in use, when it was wanted or tried. */
+  engineNote: string | null;
+  /** False when the requested engine could not be loaded; the badge then says so. */
+  engineUsable: boolean;
   zoom: number;
   canUndo: boolean;
   canRedo: boolean;
@@ -35,7 +42,7 @@ const API_BADGE: Record<ApiState, { label: string; className: string }> = {
   offline: { label: 'Preview API: offline', className: 'bg-rose-100 text-rose-800 dark:bg-rose-900 dark:text-rose-200' },
 };
 
-export function Toolbar({ fileName, apiState, zoom, canUndo, canRedo, editCount, dirty, saveState, onUndo, onRedo, onSave, onRevert, onOpenFile, onLoadExample, onZoomChange }: ToolbarProps) {
+export function Toolbar({ fileName, apiState, engine, engineNote, engineUsable, zoom, canUndo, canRedo, editCount, dirty, saveState, onUndo, onRedo, onSave, onRevert, onOpenFile, onLoadExample, onZoomChange }: ToolbarProps) {
   const fileInput = useRef<HTMLInputElement>(null);
   const badge = API_BADGE[apiState];
   return (
@@ -71,6 +78,15 @@ export function Toolbar({ fileName, apiState, zoom, canUndo, canRedo, editCount,
         {saveState === 'saved' && !dirty && <span className="text-xs text-emerald-700 dark:text-emerald-300" data-testid="save-status">Saved</span>}
       </div>
       <div className="ml-auto flex items-center gap-2">
+        <span
+          className="rounded bg-slate-200 px-2 py-0.5 text-xs text-slate-700 dark:bg-slate-700 dark:text-slate-200"
+          title={engineNote ?? undefined}
+          data-testid="engine-badge"
+          data-engine={engine ?? 'none'}
+          data-usable={String(engineUsable)}
+        >
+          {engine === null ? 'Renderer: choosing' : engine === 'wasm' ? (engineUsable ? 'Renderer: WebAssembly' : 'Renderer: WebAssembly (not loaded)') : 'Renderer: render program'}
+        </span>
         <input
           ref={fileInput}
           type="file"

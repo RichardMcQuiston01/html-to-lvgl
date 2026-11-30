@@ -202,7 +202,18 @@ What the build found that the editor would have to live with (details in [spike/
 - A font or image, once registered, cannot be replaced in that instance. Components can.
 - An LVGL assertion failure aborts the module, so the host must be ready to create a new instance.
 
-**Decision.** Add a `WasmRenderer` behind the `Renderer` interface and keep the render program, which stays the reference for the fidelity test (`compare.mjs` already is that test) and the engine for `--watch` and the CLI. The editor could then run from static files, with no native binary and no preview API process for rendering (the sidecar save still needs the server). Still to be done before that is real: wire `api.c` into the editor client; ship the `.wasm` (a build step and a place to keep it, since the package does not carry it); decide how fonts reach the instance (stage once at load); handle the abort by recreating the instance; and measure the whole editor round trip for both engines. This is a follow-up, not part of 0.11.
+**Decision.** Add a `WasmRenderer` behind the `Renderer` interface and keep the render program, which stays the reference for the fidelity test (`compare.mjs` is that test) and the engine for `--watch` and the CLI. **Done** (see [Running the editor](#running-the-editor)): the editor runs the converter's own IR, sidecar and XML code in the page and draws with LVGL in WebAssembly, with the preview API as the fallback. The editor can then run from static files for viewing and rendering (the sidecar save still needs the preview API).
+
+**What the whole editor measured, once it was built** (Chromium, 30 edits of one attribute through the properties panel, from pressing Enter to the new picture and widget boxes showing; the editor waits 120 ms after the last edit before rendering, in both cases):
+
+| Engine | Median | Range |
+|---|---|---|
+| Preview API, native render program | about 180 ms | 142 to 207 ms |
+| WebAssembly in the page | about 165 ms | 156 to 185 ms |
+
+So the WebAssembly engine is about 15 ms faster at the median, not an order of magnitude: the 2.5 ms render is a small part of what an edit costs, next to the 120 ms wait, the browser's own work and the picture decode. The reasons to prefer it are the ones in the comparison table (no native binary, no server process for rendering, static deployment), not speed. The in-page converter also adds about 132 KB to the editor's JavaScript (about 42 KB gzipped; 489 KB before, 622 KB after), and the `.wasm` is a separate 450 KB gzipped download that starts on first use.
+
+Not done: custom fonts. Only the built-in Montserrat sizes are in the WebAssembly instance, which matches what the editor asks the preview API for today (it sends no fonts either). `api.c` can load a font `.bin` from memory, so adding them is a staging call per font.
 
 [Back to Top](#editor)
 
@@ -298,7 +309,7 @@ The honest fix is a layout dump from the engine. After the final frame, the rend
 | Preview API shape unverified | Lane C code was not available. Re-read `src/render-api.mjs` before starting the client. |
 | Fidelity versus the browser | The render may not match the original web page; the editor shows the LVGL result, which is what matters, but users may be surprised. |
 | Security | The server runs a native binary on generated XML. Keep it on loopback with a timeout. |
-| WebAssembly feasibility | Answered by the M5 spike: it works (fonts, XML runtime, PNG, size, pixel parity). Open: wiring it into the editor and shipping the `.wasm`. |
+| WebAssembly feasibility | Answered by the M5 spike and the `WasmRenderer` built on it: it works (XML runtime, PNG, size, pixel parity, the editor's whole browser test). Open: custom fonts in the instance, and where the `.wasm` is hosted for a deployed editor. |
 | Tailwind fit | Tailwind suits the panels. The canvas overlay is plain CSS. No conflict expected. |
 
 ### Build plan
@@ -322,7 +333,16 @@ html2lvgl --preview-api --workspace .   # terminal 1: the preview API on 127.0.0
 cd editor && npm ci && npm run dev  # terminal 2: the editor, with /api proxied to the preview API
 ```
 
-Set `HTML2LVGL_PREVIEW_URL` if the preview API runs elsewhere. The editor opens on the committed dashboard example. **Open IR file** loads one made with `html2lvgl page.html --export-ir ir.json`.
+Set `HTML2LVGL_PREVIEW_URL` if the preview API runs elsewhere. The editor opens on the committed dashboard example.
+
+**Which engine draws the picture.** The toolbar shows it (`Renderer: WebAssembly` or `Renderer: render program`). By default the editor uses LVGL compiled to WebAssembly when the files are being served, and the preview API's render program when they are not; hover the badge to see why it fell back. `?engine=api` or `?engine=wasm` forces one (a forced `wasm` with no build shows a failure instead of falling back). The WebAssembly files are optional and are not in git: build them with Emscripten on the PATH (`source <emsdk>/emsdk_env.sh`), then
+
+```bash
+cd editor && npm run build:wasm   # writes public/wasm/lvgl_preview.js and .wasm (clones LVGL v9.4.0 unless one is given: --lvgl-dir)
+npm run build                     # or npm run dev; the files are served from /wasm/
+```
+
+In the page the converter's own code does the work the preview API does: it validates the IR and the sidecar, applies the sidecar (adds, moves, attribute changes) and emits the XML, the same modules `--from-ir` uses, so the picture is the one the generated XML gives. It reads no files; there is no file system in the module. The preview API is still used for saving and loading the sidecar. The browser test runs the whole suite on either engine (`E2E_ENGINE=wasm npm run e2e`). **Open IR file** loads one made with `html2lvgl page.html --export-ir ir.json`.
 
 What it does today (M1 to M4): a tree of the widgets (collapsible; unnamed nodes are shown dimmed because a click on the canvas cannot reach them), the LVGL render at 1x to 4x, a click on the picture selects the deepest named widget under the pointer and a click on a tree row outlines it on the picture, a panel with the selected node's attributes and its final on-screen rectangle (which differs from the `width` attribute when layout resizes it), and a diagnostics panel that shows the preview API's problems (an invalid IR lists every one). 
 
