@@ -125,7 +125,7 @@ The server binds to `127.0.0.1` only, as `src/preview.mjs` does, because it serv
 
 ## Preview Engine
 
-Decision, already made: the first version previews with the LVGL render program, behind a `Renderer` interface. A WebAssembly build is a later follow-up, started as a time-boxed spike.
+Decision, already made: the first version previews with the LVGL render program, behind a `Renderer` interface. A WebAssembly build was a time-boxed spike afterwards; it ran as milestone M5 and passed (see [Spike result (M5)](#spike-result-m5)).
 
 ### What exists
 
@@ -181,6 +181,28 @@ Run a WebAssembly spike afterwards, with a fixed time box (suggest two days), an
 | XML runtime | The page XML plus a component XML load and render. |
 
 If any criterion fails, record why and keep the render program. If all pass, add a `WasmRenderer` and keep the render program as the reference for the fidelity test.
+
+[Back to Top](#editor)
+
+### Spike result (M5)
+
+**Pass, on every criterion.** LVGL v9.4.0 builds for WebAssembly with Emscripten 7.0.1 from the same sources and the same `lv_conf.h` as the render program (plus two options, below), and the XML runtime compiles and runs unchanged. Code, scripts and notes are in [spike/wasm/](spike/wasm/README.md); CI runs them.
+
+| Criterion | Result |
+|---|---|
+| Fidelity | **Pixel-identical on 36 of 36 pages**, both for the unchanged `main.c` run under Node (`compare.mjs`) and for the in-process API (`bench.mjs`): `tests/golden/*.xml`, the componentized React and Vue goldens with their components, and the multi-screen goldens including the click. Three more sizes (480x320, back to 320x240, 200x400) match the native `--size` output on two pages. Widget boxes equal the native `--boxes` output. |
+| Frame time | A re-render of a 52-widget page after a one-attribute edit takes **a median of about 2.5 ms** (p95 under 4 ms, 100 renders) in one live instance, in Node and in Chromium alike. Limit: 100 ms. The measurement is on a cloud container, not a mid-range laptop, and is the render call alone; it leaves out whatever the editor adds (building the XML, drawing the canvas). The bare native process takes 5 to 10 ms per render, but the preview API's whole request (process start, BMP, PNG, HTTP) was **not** measured, so this does not say how much faster the editor would feel. |
+| Bundle size | `.wasm` 1,147,473 bytes plus 11,909 bytes of glue: **about 450 KB gzipped**, against a 3 MB budget. |
+| Assets | A font `.bin` (`lv_font_conv` output) loads from memory and the page uses it; a PNG loads from memory and is drawn, pixel-exact. Both need an option the render program does not turn on: `LV_USE_FS_MEMFS` for the font buffer and `LV_USE_LODEPNG` for the PNG. |
+| XML runtime | A page plus component XML registered from memory render. |
+
+What the build found that the editor would have to live with (details in [spike/wasm/README.md](spike/wasm/README.md#what-the-build-found)):
+
+- LVGL 9.4.0 cannot `lv_deinit()` and `lv_init()` again (a stale static widget registry makes the second `lv_init()` loop forever), so one instance initialises LVGL once and cleans up per render. It does not leak: the heap is the same after 100 renders.
+- A font or image, once registered, cannot be replaced in that instance. Components can.
+- An LVGL assertion failure aborts the module, so the host must be ready to create a new instance.
+
+**Decision.** Add a `WasmRenderer` behind the `Renderer` interface and keep the render program, which stays the reference for the fidelity test (`compare.mjs` already is that test) and the engine for `--watch` and the CLI. The editor could then run from static files, with no native binary and no preview API process for rendering (the sidecar save still needs the server). Still to be done before that is real: wire `api.c` into the editor client; ship the `.wasm` (a build step and a place to keep it, since the package does not carry it); decide how fonts reach the instance (stage once at load); handle the abort by recreating the instance; and measure the whole editor round trip for both engines. This is a follow-up, not part of 0.11.
 
 [Back to Top](#editor)
 
@@ -276,7 +298,7 @@ The honest fix is a layout dump from the engine. After the final frame, the rend
 | Preview API shape unverified | Lane C code was not available. Re-read `src/render-api.mjs` before starting the client. |
 | Fidelity versus the browser | The render may not match the original web page; the editor shows the LVGL result, which is what matters, but users may be surprised. |
 | Security | The server runs a native binary on generated XML. Keep it on loopback with a timeout. |
-| WebAssembly feasibility | Unverified end to end (fonts, XML runtime, size). The spike answers it. |
+| WebAssembly feasibility | Answered by the M5 spike: it works (fonts, XML runtime, PNG, size, pixel parity). Open: wiring it into the editor and shipping the `.wasm`. |
 | Tailwind fit | Tailwind suits the panels. The canvas overlay is plain CSS. No conflict expected. |
 
 ### Build plan
@@ -288,7 +310,7 @@ The honest fix is a layout dump from the engine. After the final frame, the rend
 | M2: Property editing | Property panel from the registry and IR attrs, validation, sidecar writer, undo and redo, save endpoints. | Editing `width` of a named node writes a sidecar; `html2lvgl --overrides` on the source gives the same XML as the editor's export. **Done**, with one change from the plan: the panel is built from the node's own attributes, not from the registry. The registry describes the converter's components (their `data-lv-*` props), not the LVGL attributes of the nodes in an IR, so it cannot say what attributes a node may have; the panel offers the attribute names used in the page instead. Tested end to end: an edit written by the editor gives the same XML in `--from-ir` as in the editor's preview. |
 | M3: Canvas | Click to select from boxes, selection overlay, resize handles, move for absolute nodes. | Clicking each named widget in the golden pages selects it. **Done.** Click-to-select came with M1. Dragging a widget moves it and eight handles resize it, for the widgets the layout allows (see Running the editor); the result is written to the sidecar as `x`, `y`, `width` and `height`, and the converter produces the same XML from the HTML page and from the IR with that sidecar. |
 | M4: Structure | Reorder, delete, add plain widgets, IR save, "this page is now IR" marker. | `validateIr()` passes after each edit; `--from-ir` output equals the editor's export in all four formats. **Done, by another route than planned:** structure edits are sidecar operations (version 2: `structure` with `add` and `move`), so there is no IR switch, no "this page is now IR" marker and no IR save. The exit criterion is met the same way as for M2 and M3: the converter produces identical XML from the HTML page and from the IR with the saved sidecar, and every widget the editor can add is emitted by all four emitters. An IR save and IR file endpoints remain an optional extra for someone who designs in the editor and never has HTML. |
-| M5: Spike | Time-boxed WebAssembly spike against the criteria above. | A written pass or fail report; decision recorded in this file. |
+| M5: Spike | Time-boxed WebAssembly spike against the criteria above. | A written pass or fail report; decision recorded in this file. **Done: pass.** See [Spike result (M5)](#spike-result-m5); the `WasmRenderer` itself is a follow-up. |
 
 ### Running the editor
 
