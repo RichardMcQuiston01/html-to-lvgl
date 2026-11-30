@@ -1,18 +1,12 @@
 /**
  * Text measurement using real LVGL Montserrat font metrics.
  *
- * Metrics come from src/font-metrics.json, generated from LVGL v9.4.0 font
+ * Metrics come from src/font-metrics.mjs, generated from LVGL v9.4.0 font
  * sources by scripts/gen-font-metrics.mjs (advance widths per ASCII glyph in
  * px, plus line height, per font size).
  */
-import { readFileSync } from 'node:fs';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { lookupKey } from './fonts-build.mjs';
-
-const metrics = JSON.parse(
-  readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'font-metrics.json'), 'utf8')
-);
+import { lookupKey } from './font-lookup.mjs';
+import metrics from './font-metrics.mjs';
 
 export const FONT_SIZES = Object.keys(metrics).map(Number).sort((a, b) => a - b);
 
