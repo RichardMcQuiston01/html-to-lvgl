@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AddWidgetBar } from './components/AddWidgetBar';
 import { CanvasView, type CanvasEditing } from './components/CanvasView';
 import { DiagnosticsPanel, type LabelledFailure } from './components/DiagnosticsPanel';
@@ -6,12 +6,12 @@ import { PropertiesPanel } from './components/PropertiesPanel';
 import { Toolbar, type ApiState, type SaveState } from './components/Toolbar';
 import { TreePanel } from './components/TreePanel';
 import { EXAMPLE_FILE_NAME, EXAMPLE_IR } from './example';
-import { checkHealth, fetchSidecar, saveSidecar } from './lib/api';
+import { checkHealth, fetchFontBytes, fetchFonts, fetchSidecar, saveSidecar } from './lib/api';
 import { isFlex, layoutInfo, planDrag } from './lib/geometry';
 import { canRedo, canUndo, createHistory, pushHistory, redoHistory, undoHistory, type History } from './lib/history';
 import { designSize, parseIrText } from './lib/irFile';
 import { chooseRenderer, createApiRenderer, readEnginePreference, type Renderer } from './lib/renderer';
-import { loadWasmRenderer } from './lib/wasmRenderer';
+import { fontSignature, loadWasmRenderer } from './lib/wasmRenderer';
 import { ancestorIds, flattenTree, idsByName, ROOT_ID, visibleRows, type TreeRow } from './lib/irTree';
 import {
   addedNames, addOperations, allNames, effectiveView, insertionPoint, movedNames, planDrop, planStep, positionOf, withAddedWidgets, withOperation, withoutAddedWidget,
@@ -21,7 +21,7 @@ import {
   countDifferences, countEdits, emptySidecar, isRemoved, knownAttrKeys, nodeWithSidecar, removedRowIds, sidecarsEqual, withAttr, withoutAttr, withRemoved,
   type AttrValue,
 } from './lib/sidecar';
-import type { ApiFailure, IrDocument, RenderResponse, SidecarOverrides, Size } from './lib/types';
+import type { ApiFailure, FontData, IrDocument, RenderResponse, SidecarOverrides, Size } from './lib/types';
 
 /** Used when an IR's root view has no pixel size. */
 const DEFAULT_SIZE: Size = { width: 320, height: 240 };
@@ -55,6 +55,11 @@ export function App() {
   const [rendererNote, setRendererNote] = useState<string | null>(null);
   /** False when WebAssembly was asked for with `?engine=wasm` and could not be loaded. */
   const [rendererUsable, setRendererUsable] = useState<boolean>(true);
+  /** Counts every change to the converted fonts the renderer was given, so the picture is redrawn with them. */
+  const [fontsVersion, setFontsVersion] = useState<number>(0);
+  const [fontsFailure, setFontsFailure] = useState<ApiFailure | null>(null);
+  /** What the renderer was last given, so an unchanged set of fonts does not cause another render. */
+  const givenFonts = useRef<string>('');
   /** The selected widget. A named widget is followed by name, so it stays selected when a move changes its place in the tree. */
   const [selection, setSelection] = useState<{ id: string; name: string | null } | null>(null);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
@@ -126,7 +131,43 @@ export function App() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [ir, sidecar, renderer]);
+  }, [ir, sidecar, renderer, fontsVersion]);
+
+  // The converted fonts a page may use come from the preview API's --fonts directory. A renderer that runs in
+  // the page has to be given them; the API's own render program reads that directory itself. Read again when a
+  // page is opened, so a font converted since shows up.
+  useEffect(() => {
+    if (renderer === null || renderer.setFonts === undefined) return undefined;
+    const controller = new AbortController();
+    void (async () => {
+      const listed = await fetchFonts({ signal: controller.signal });
+      if (controller.signal.aborted) return;
+      if (!listed.ok) {
+        // An API that is down is already shown by its badge; anything else about the fonts is shown here.
+        setFontsFailure(listed.failure.code === 'preview_api_unreachable' || listed.failure.code === 'aborted' ? null : listed.failure);
+        return;
+      }
+      const loaded: FontData[] = [];
+      for (const info of listed.value) {
+        const bytes = await fetchFontBytes(info.key, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        if (!bytes.ok) {
+          setFontsFailure(bytes.failure);
+          return;
+        }
+        loaded.push({ key: info.key, data: bytes.value });
+      }
+      setFontsFailure(null);
+      renderer.setFonts?.(loaded);
+      // Redraw only when a font was added, changed or removed (by content, not size).
+      const signature = loaded.map((font) => `${font.key}=${fontSignature(font.data)}`).join('|');
+      if (signature !== givenFonts.current) {
+        givenFonts.current = signature;
+        setFontsVersion((version) => version + 1);
+      }
+    })();
+    return () => controller.abort();
+  }, [renderer, ir, openCount]);
 
   // Is the preview API there at all? (A render failure above also updates this.)
   useEffect(() => {
@@ -436,6 +477,7 @@ export function App() {
     ...(render.status === 'error' ? [{ kind: 'render' as const, failure: render.failure }] : []),
     ...(loadFailure !== null ? [{ kind: 'load' as const, failure: loadFailure }] : []),
     ...(saveFailure !== null ? [{ kind: 'save' as const, failure: saveFailure }] : []),
+    ...(fontsFailure !== null ? [{ kind: 'fonts' as const, failure: fontsFailure }] : []),
   ];
   const saveState: SaveState = workspace === 'off' ? 'off' : saving === 'saving' ? 'saving' : saving === 'saved' ? 'saved' : 'idle';
 

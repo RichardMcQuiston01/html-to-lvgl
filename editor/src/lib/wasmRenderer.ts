@@ -3,7 +3,7 @@ import { applyOverrides, validateOverrides } from '../../../src/overrides-core.m
 import { createDiagnostics } from '../../../src/diagnostics.mjs';
 import type { StructureNode } from '../../../src/overrides-structure.mjs';
 import type { Renderer } from './renderer';
-import type { ApiFailure, ApiResult, RenderDiagnostic, RenderResponse, Size, WidgetBox } from './types';
+import type { ApiFailure, ApiResult, FontData, RenderDiagnostic, RenderResponse, Size, WidgetBox } from './types';
 
 /** The largest picture LVGL's render path is built for; the native render program enforces the same limit. */
 const MAX_SIDE = 4096;
@@ -21,6 +21,11 @@ export type EngineRender = { ok: true; rgba: Uint8ClampedArray; boxesJson: strin
 export interface WasmEngine {
   /** Register a component XML (replacing an earlier one of that name). Returns an error message, or null. */
   stageComponent(name: string, xml: string): string | null;
+  /**
+   * Register a converted font (lv_font_conv `.bin` bytes) under the name the XML uses. LVGL cannot replace a
+   * registered font, so a font is staged once per engine. Returns an error message, or null.
+   */
+  stageFont(name: string, data: Uint8Array): string | null;
   /** Render a page. Throws when the module aborted (an LVGL assertion), after which the engine cannot be used. */
   render(pageName: string, xml: string, size: Size): EngineRender;
 }
@@ -31,12 +36,14 @@ export interface LvglModule {
   stringToNewUTF8(text: string): number;
   UTF8ToString(pointer: number): string;
   HEAPU8: Uint8Array;
+  _malloc(size: number): number;
   _free(pointer: number): void;
 }
 
 /** Wrap the Emscripten module (see spike/wasm/api.c for what each export does). */
 export function createLvglEngine(module: LvglModule): WasmEngine {
   const stageComponentExport = module.cwrap('stage_component', 'number', ['number', 'number']);
+  const stageFontExport = module.cwrap('stage_font', 'number', ['number', 'number', 'number']);
   const renderPageExport = module.cwrap('render_page', 'number', ['number', 'number', 'number', 'number', 'number']);
   const pixelsExport = module.cwrap('pixels', 'number', []);
   const boxesExport = module.cwrap('boxes_json', 'number', []);
@@ -58,6 +65,16 @@ export function createLvglEngine(module: LvglModule): WasmEngine {
       const status: number = withStrings([name, xml], ([namePointer, xmlPointer]) => stageComponentExport(namePointer!, xmlPointer!));
       return status === 0 ? null : module.UTF8ToString(lastErrorExport()) || `could not register the component ${name}`;
     },
+    stageFont(name: string, data: Uint8Array): string | null {
+      const bytes: number = module._malloc(data.length);
+      try {
+        module.HEAPU8.set(data, bytes); // after the allocation: it can grow (and replace) the module's memory
+        const status: number = withStrings([name], ([namePointer]) => stageFontExport(namePointer!, bytes, data.length));
+        return status === 0 ? null : module.UTF8ToString(lastErrorExport()) || `could not load the font ${name}`;
+      } finally {
+        module._free(bytes);
+      }
+    },
     render(pageName: string, xml: string, size: Size): EngineRender {
       const status: number = withStrings([pageName, xml, ''], ([namePointer, xmlPointer, clickPointer]) =>
         renderPageExport(namePointer!, xmlPointer!, size.width, size.height, clickPointer!),
@@ -76,6 +93,22 @@ export interface WasmRendererDeps {
   loadEngine(): Promise<WasmEngine>;
   /** The picture as base64 PNG (without a `data:` prefix), as the preview API returns it. */
   toPng(rgba: Uint8ClampedArray, size: Size): Promise<string>;
+}
+
+/** A cheap fingerprint of a font's bytes (length and FNV-1a), to tell whether a font changed since it was staged. */
+export function fontSignature(data: Uint8Array): string {
+  let hash = 0x811c9dc5;
+  for (const byte of data) {
+    hash ^= byte;
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return `${data.length}:${hash.toString(16)}`;
+}
+
+/** An engine and the fonts staged in it (key to signature), which are lost with it. */
+interface Instance {
+  engine: WasmEngine;
+  staged: Map<string, string>;
 }
 
 const failure = (code: string, message: string, errors: string[] = []): ApiResult<RenderResponse> => ({
@@ -114,17 +147,45 @@ function parseBoxes(boxesJson: string, names: Set<string>): WidgetBox[] | null {
  * file path has nothing to guard here: the module has no file system.
  */
 export function createWasmRenderer(deps: WasmRendererDeps): Renderer {
-  let engine: Promise<WasmEngine> | null = null;
-  const getEngine = (): Promise<WasmEngine> => {
-    engine ??= deps.loadEngine().catch((err: unknown) => {
-      engine = null; // try again next time
-      throw err;
-    });
-    return engine;
+  let instance: Promise<Instance> | null = null;
+  let wantedFonts: readonly FontData[] = [];
+  const getInstance = (): Promise<Instance> => {
+    instance ??= deps.loadEngine().then(
+      (engine): Instance => ({ engine, staged: new Map() }),
+      (err: unknown) => {
+        instance = null; // try again next time
+        throw err;
+      },
+    );
+    return instance;
+  };
+
+  /**
+   * The engine with exactly the wanted fonts staged. A new font is staged on the engine in use. A font that
+   * changed or went away cannot be replaced inside LVGL, so that case starts a fresh engine and stages all again.
+   */
+  const readyInstance = async (): Promise<{ ok: true; instance: Instance } | { ok: false; message: string }> => {
+    let current = await getInstance();
+    const wanted = new Map(wantedFonts.map((font): [string, string] => [font.key, fontSignature(font.data)]));
+    const stale = [...current.staged].some(([key, signature]) => wanted.get(key) !== signature);
+    if (stale) {
+      instance = null;
+      current = await getInstance();
+    }
+    for (const font of wantedFonts) {
+      if (current.staged.has(font.key)) continue;
+      const problem = current.engine.stageFont(font.key, font.data);
+      if (problem !== null) return { ok: false, message: `the font ${font.key} could not be loaded: ${problem}` };
+      current.staged.set(font.key, fontSignature(font.data));
+    }
+    return { ok: true, instance: current };
   };
 
   return {
     engine: 'wasm',
+    setFonts(fonts: readonly FontData[]): void {
+      wantedFonts = fonts;
+    },
     async render(ir, size, options = {}): Promise<ApiResult<RenderResponse>> {
       // A function, not a value: the signal can fire during any of the awaits below.
       const isAborted = (): boolean => options.signal?.aborted === true;
@@ -154,7 +215,9 @@ export function createWasmRenderer(deps: WasmRendererDeps): Renderer {
       if (isAborted()) return failure('aborted', 'the request was cancelled');
       let loaded: WasmEngine;
       try {
-        loaded = await getEngine();
+        const ready = await readyInstance();
+        if (!ready.ok) return failure('render_failed', ready.message);
+        loaded = ready.instance.engine;
       } catch (err) {
         return failure('wasm_unavailable', `the WebAssembly renderer could not be loaded: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -173,7 +236,7 @@ export function createWasmRenderer(deps: WasmRendererDeps): Renderer {
         result = loaded.render(imported.name, pageXml, size);
       } catch (err) {
         // An LVGL assertion aborts the module for good; start a fresh one on the next render.
-        engine = null;
+        instance = null;
         return failure('render_failed', `the WebAssembly renderer stopped (${err instanceof Error ? err.message : String(err)}); it restarts on the next render`);
       }
       if (!result.ok) return failure('render_failed', result.message);

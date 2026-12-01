@@ -2,7 +2,7 @@ import type { ApiFailure, RenderDiagnostic } from '../lib/types';
 
 /** A failed call, labelled by what was being done: `render`, `load` (the sidecar) or `save`. */
 export interface LabelledFailure {
-  kind: 'render' | 'load' | 'save';
+  kind: 'render' | 'load' | 'save' | 'fonts';
   failure: ApiFailure;
 }
 

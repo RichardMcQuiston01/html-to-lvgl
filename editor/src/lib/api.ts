@@ -1,4 +1,4 @@
-import type { ApiFailure, ApiResult, IrDocument, RegistryExport, RenderResponse, SidecarOverrides, Size } from './types';
+import type { ApiFailure, ApiResult, FontInfo, IrDocument, RegistryExport, RenderResponse, SidecarOverrides, Size } from './types';
 
 /** Where the preview API is reached: the dev server proxies this to `html2lvgl --preview-api`. */
 export const DEFAULT_API_BASE = '/api';
@@ -133,4 +133,48 @@ export async function saveSidecar(name: string, sidecar: SidecarOverrides, optio
   if (!result.ok) return result;
   const body = result.value;
   return { ok: true, value: { file: isRecord(body) && typeof body['file'] === 'string' ? body['file'] : `${name}.lvgl.json` } };
+}
+
+/** The converted fonts the preview API was given (`--fonts <dir>`); an empty list when it has none. */
+export async function fetchFonts(options: ApiOptions = {}): Promise<ApiResult<FontInfo[]>> {
+  const result = await call('/fonts', { signal: options.signal ?? null }, options.baseUrl ?? DEFAULT_API_BASE, options.fetchFn ?? fetch);
+  if (!result.ok) return result;
+  const body = result.value;
+  const fonts = isRecord(body) ? body['fonts'] : undefined;
+  if (!Array.isArray(fonts)) {
+    return { ok: false, failure: { code: 'invalid_response', message: 'the fonts response has no list of fonts', errors: [], status: 200 } };
+  }
+  const listed: FontInfo[] = [];
+  for (const entry of fonts) {
+    if (isRecord(entry) && typeof entry['key'] === 'string' && typeof entry['bytes'] === 'number') listed.push({ key: entry['key'], bytes: entry['bytes'] });
+  }
+  return { ok: true, value: listed };
+}
+
+/** One font's bytes. A failure body is JSON like every other call; a success body is the raw font. */
+export async function fetchFontBytes(key: string, options: ApiOptions = {}): Promise<ApiResult<Uint8Array>> {
+  const baseUrl = options.baseUrl ?? DEFAULT_API_BASE;
+  const fetchFn = options.fetchFn ?? fetch;
+  let response: Response;
+  try {
+    response = await fetchFn(`${baseUrl}/fonts/${encodeURIComponent(key)}`, { signal: options.signal ?? null });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      return { ok: false, failure: { code: 'aborted', message: 'the request was cancelled', errors: [], status: 0 } };
+    }
+    return {
+      ok: false,
+      failure: { code: 'preview_api_unreachable', message: `cannot reach the preview API at ${baseUrl || '/'} (${err instanceof Error ? err.message : String(err)}); ${UNREACHABLE_HINT}`, errors: [], status: 0 },
+    };
+  }
+  if (!response.ok) {
+    let body: unknown = null;
+    try {
+      body = await response.json();
+    } catch {
+      /* not JSON: failureFromBody reports the status */
+    }
+    return { ok: false, failure: failureFromBody(response.status, body) };
+  }
+  return { ok: true, value: new Uint8Array(await response.arrayBuffer()) };
 }
