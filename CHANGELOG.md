@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-01
+
+This release adds `--fonts <dir>` to `html2lvgl --preview-api`, so pages that use custom fonts can be previewed in the editor; nothing else in the converter changes. Generated output is identical to 0.12.0, and the render program's sources are unchanged, so there is nothing to rebuild. The editor itself is in the repository and not in the npm package. The version is a minor bump for the new option, the new `GET /fonts` routes and the new `src/fonts-dir.mjs`.
+
+**Upgrading:** nothing is required. `--fonts` is optional; without it the preview API behaves as before, and `GET /fonts` answers with an empty list.
+
 ### Added
 
 - **Custom fonts in the editor's preview, on both engines.** `html2lvgl --preview-api --fonts <dir>` takes a directory of converted fonts (`<key>.bin`, the `fonts/` folder a `--font-map` conversion writes; the key is the name the page's XML uses). The render program is given every font in it (read on each render, so a new or changed font is used without restarting, and is part of the render cache key), and `GET /fonts` and `GET /fonts/<key>` serve them so the editor's WebAssembly renderer can load the same fonts. Only regular `<key>.bin` files up to 16 MB are used; names are restricted to letters, digits, `_` and `-`, and links are skipped. The editor fetches the fonts when it starts and when a page is opened, stages them once per WebAssembly instance, and starts a fresh instance when a font changed (LVGL cannot replace one). The browser test checks that a converted TrueType font is drawn pixel-identically by the editor and by the native render program. Before this neither engine could preview a custom font. See [EDITOR.md](EDITOR.md#spike-result-m5).
