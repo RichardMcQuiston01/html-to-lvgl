@@ -43,6 +43,7 @@ const { values: opts, positionals } = parseArgs({
     'preview-api': { type: 'boolean', default: false },
     'build-render': { type: 'boolean', default: false },
     workspace: { type: 'string' },
+    fonts: { type: 'string' },
     'lvgl-dir': { type: 'string' },
     rebuild: { type: 'boolean', default: false },
     'allow-origin': { type: 'string', multiple: true, default: [] },
@@ -128,14 +129,27 @@ if (opts['preview-api']) {
     }
     workspace = checked.path;
   }
+  // The directory of converted fonts (<key>.bin) that pages in the editor may use.
+  let fontsDir;
+  if (opts.fonts !== undefined) {
+    const { checkFontsDir } = await import('./fonts-dir.mjs');
+    const checked = checkFontsDir(opts.fonts);
+    if (!checked.ok) {
+      console.error(`--fonts: ${checked.message}`);
+      process.exit(1);
+    }
+    fontsDir = checked.path;
+  }
   const api = await startPreviewApi({
     port,
     workspace,
-    renderer: createRenderProgramRenderer({ binary: opts['render-bin'] }),
+    fontsDir,
+    renderer: createRenderProgramRenderer({ binary: opts['render-bin'], fontsDir }),
     allowedOrigins: opts['allow-origin'],
     registry: exportRegistry(registryFor(plugins), { plugins }),
   });
-  console.log(`preview API at ${api.url}  (POST /render, POST /ir/validate, GET /registry, GET /health${workspace ? ', GET and PUT /sidecar/<name>' : ''})`);
+  console.log(`preview API at ${api.url}  (POST /render, POST /ir/validate, GET /registry, GET /health${workspace ? ', GET and PUT /sidecar/<name>' : ''}${fontsDir ? ', GET /fonts' : ''})`);
+  if (fontsDir) console.log(`custom fonts are read from ${fontsDir} (<key>.bin, the name a page's XML uses)`);
   console.log(workspace ? `sidecars are read from and saved to ${workspace}` : 'saving is off: add --workspace <dir> to let the editor save <name>.lvgl.json sidecars');
   if (!findRenderBinary({ binary: opts['render-bin'] })) {
     console.log('no render program found: /render answers 503 until you run html2lvgl --build-render (or pass --render-bin or set HTML2LVGL_RENDER_BIN)');
@@ -157,7 +171,7 @@ if (opts.help || (positionals.length === 0 && opts['from-ir'].length === 0)) {
     '                 [--block-external]   (URL inputs)\n' +
     '                 [--watch [--port 8377] [--render-bin path]]\n' +
     '       html2lvgl --build-render [--lvgl-dir <lvgl-9.4.0 checkout>] [--rebuild]\n' +
-    '       html2lvgl --preview-api [--port 8787] [--render-bin path] [--workspace <dir>] [--allow-origin <origin>] [--plugin ...]\n' +
+    '       html2lvgl --preview-api [--port 8787] [--render-bin path] [--workspace <dir>] [--fonts <dir>] [--allow-origin <origin>] [--plugin ...]\n' +
     '       html2lvgl --export-registry [file|-] [--plugin <package-or-path>] ...\n' +
     '\n' +
     'Passing several pages converts each into a <screen>, and links between\n' +

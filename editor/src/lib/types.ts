@@ -40,6 +40,18 @@ export interface RenderResponse {
   png: string;
 }
 
+/** A converted font the preview API holds (`GET /fonts`): the name the XML uses and its size in bytes. */
+export interface FontInfo {
+  key: string;
+  bytes: number;
+}
+
+/** A converted font with its bytes, ready to give to a renderer that runs in the page. */
+export interface FontData {
+  key: string;
+  data: Uint8Array;
+}
+
 /** Why a call to the preview API failed, in terms a person can act on. */
 export interface ApiFailure {
   /** The API's stable error code, or `preview_api_unreachable` / `invalid_response` for failures before one exists. */
