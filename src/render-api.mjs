@@ -44,6 +44,7 @@ import { cachedRenderBinary, BUILD_HINT } from './render-build.mjs';
 import { applyOverrides, validateOverrides } from './overrides.mjs';
 import { createDiagnostics } from './diagnostics.mjs';
 import { readSidecar, writeSidecar, SIDECAR_NAME } from './sidecar-store.mjs';
+import { listFonts, readFont } from './fonts-dir.mjs';
 
 /* ------------------------------------------------------------------ types */
 
@@ -348,6 +349,7 @@ export function hitTest(boxes, x, y) {
  * @param {number} [options.maxQueue]     Waiting renders before render_queue_full (default 32).
  * @param {number} [options.cacheSize]    Cached results kept in memory, 0 disables (default 64).
  * @param {FontFile[]} [options.fonts]    Fonts always passed to the render program.
+ * @param {string} [options.fontsDir]     Directory of converted `<key>.bin` fonts, read on every render and passed to the render program (src/fonts-dir.mjs). Unlike `fonts`, a font added to it later is picked up without a restart.
  * @param {Size} [options.displaySize]    Size used when neither the request nor the IR gives one (default 320x240).
  * @returns {Renderer}
  */
@@ -359,6 +361,7 @@ export function createRenderProgramRenderer({
   maxQueue = 32,
   cacheSize = 64,
   fonts: defaultFonts = [],
+  fontsDir,
   displaySize = DEFAULT_DISPLAY_SIZE,
 } = {}) {
   const limiter = new Limiter(concurrency, maxQueue);
@@ -366,7 +369,14 @@ export function createRenderProgramRenderer({
   const cache = new Map();
   const stats = { cacheHits: 0, cacheMisses: 0, get rendering() { return limiter.running; }, get queued() { return limiter.queued; } };
 
-  async function renderUncached(request, size) {
+  /** The fonts directory's fonts now (empty without one), and why it could not be read, if it could not. */
+  function directoryFonts() {
+    if (fontsDir === undefined) return { fonts: [], problem: null };
+    const listed = listFonts(fontsDir);
+    return listed.ok ? { fonts: listed.fonts, problem: null } : { fonts: [], problem: listed.message };
+  }
+
+  async function renderUncached(request, size, fonts, fontsProblem) {
     const path = findRenderBinary({ binary, cwd });
     if (!path) {
       throw new RenderError('render_binary_missing',
@@ -400,7 +410,7 @@ export function createRenderProgramRenderer({
       }
       const bmpPath = join(dir, 'out.bmp');
       const boxesPath = join(dir, 'boxes.json');
-      const fontArgs = [...defaultFonts, ...(request.fonts ?? [])].map((f) => `--font=${f.key}=${resolve(cwd, f.path)}`);
+      const fontArgs = fonts.map((f) => `--font=${f.key}=${resolve(cwd, f.path)}`);
       const stdout = await new Promise((ok, fail) => {
         execFile(path, [join(dir, `${ir.name}.xml`), bmpPath, `--size=${size.width}x${size.height}`, `--boxes=${boxesPath}`, ...fontArgs, ...componentPaths],
           { timeout: timeoutMs, killSignal: 'SIGKILL', cwd: dir, maxBuffer: 1 << 20 },
@@ -422,6 +432,7 @@ export function createRenderProgramRenderer({
       }
       /** @type {RenderDiagnostic[]} */
       const diagnostics = String(stdout.errOut ?? '').split('\n').map((l) => l.trim()).filter(Boolean).map((message) => ({ level: 'warning', message }));
+      if (fontsProblem !== null) diagnostics.push({ level: 'warning', message: `custom fonts were not loaded: ${fontsProblem}` });
       for (const d of overrideDiagnostics.list()) diagnostics.push({ level: d.severity === 'error' ? 'error' : 'warning', message: d.message });
       const boxes = readBoxes(boxesPath, view);
       if (boxes === null) diagnostics.push({ level: 'info', message: 'this render program does not report widget boxes (canvas selection is unavailable); rebuild it with html2lvgl --build-render --rebuild' });
@@ -454,7 +465,10 @@ export function createRenderProgramRenderer({
       if (!Number.isInteger(size.width) || !Number.isInteger(size.height) || size.width < 1 || size.height < 1 || size.width > 4096 || size.height > 4096) {
         throw new RenderError('size_unsupported', `size ${size.width}x${size.height} is outside 1..4096 in each dimension`);
       }
-      const key = renderCacheKey({ ir: parsed, size, fonts: [...defaultFonts, ...(request.fonts ?? [])], components: request.components, sidecar: request.sidecar ?? null });
+      // The directory is read per render, and each font's size and modification time are in the cache key, so a converted font that changes is not served from a stale picture.
+      const fromDirectory = directoryFonts();
+      const fonts = [...defaultFonts, ...fromDirectory.fonts, ...(request.fonts ?? [])];
+      const key = renderCacheKey({ ir: parsed, size, fonts, components: request.components, sidecar: request.sidecar ?? null });
       const hit = cache.get(key);
       if (hit) {
         stats.cacheHits++;
@@ -462,7 +476,7 @@ export function createRenderProgramRenderer({
       }
       stats.cacheMisses++;
       // Cache the promise, so identical requests arriving together share one render.
-      const pending = limiter.run(() => renderUncached({ ...request, ir: parsed, sidecar: request.sidecar ?? null }, size));
+      const pending = limiter.run(() => renderUncached({ ...request, ir: parsed, sidecar: request.sidecar ?? null }, size, fonts, fromDirectory.problem));
       if (cacheSize > 0) {
         cache.set(key, pending);
         while (cache.size > cacheSize) cache.delete(cache.keys().next().value);
@@ -479,6 +493,14 @@ export function createRenderProgramRenderer({
 const LOCAL_ORIGIN = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i;
 const LOCAL_HOST = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i;
 export const DEFAULT_MAX_BODY_BYTES = 2 * 1024 * 1024;
+
+/** HTTP status for a fonts directory failure. */
+const FONT_STATUS = {
+  invalid_font_key: 400,
+  font_not_found: 404,
+  fonts_dir_unreadable: 500,
+  font_read_failed: 500,
+};
 
 /** HTTP status for a sidecar store failure. */
 const STORE_STATUS = {
@@ -517,6 +539,8 @@ const STATUS_FOR_CODE = {
  *   GET  /registry                    -> the component registry export (src/registry-export.mjs)
  *   GET  /sidecar/<name>              -> {ok, exists, sidecar}   (needs `workspace`)
  *   PUT  /sidecar/<name> {sidecar}    -> validates, then writes <workspace>/<name>.lvgl.json atomically (needs `workspace`)
+ *   GET  /fonts                       -> {ok, fonts: [{key, bytes}]}   (the `fontsDir` fonts; empty without one)
+ *   GET  /fonts/<key>                 -> the font's bytes (application/octet-stream), for a renderer that runs in the browser
  *   GET  /health                      -> {ok, renderer stats}
  *
  * Errors are `{ ok: false, code, message, errors? }` with a stable `code`.
@@ -529,9 +553,10 @@ const STATUS_FOR_CODE = {
  * @param {number} [options.maxBodyBytes]    Request body cap (default 2 MiB).
  * @param {object} [options.registry]        Registry export served at /registry (default: core registry).
  * @param {string} [options.workspace]       Directory whose `<name>.lvgl.json` sidecars /sidecar reads and writes. Without it /sidecar answers 501.
+ * @param {string} [options.fontsDir]        Directory of converted `<key>.bin` fonts that /fonts lists and serves (give the renderer the same one). Without it /fonts lists nothing.
  * @returns {Promise<{ port: number, host: string, url: string, close: () => Promise<void> }>}
  */
-export async function startPreviewApi({ port = 8787, host = '127.0.0.1', renderer, allowedOrigins = [], maxBodyBytes = DEFAULT_MAX_BODY_BYTES, registry, workspace } = {}) {
+export async function startPreviewApi({ port = 8787, host = '127.0.0.1', renderer, allowedOrigins = [], maxBodyBytes = DEFAULT_MAX_BODY_BYTES, registry, workspace, fontsDir } = {}) {
   if (!renderer || typeof renderer.render !== 'function') throw new TypeError('startPreviewApi needs a renderer with a render() method');
   const allowed = new Set(allowedOrigins);
   const loopbackOnly = /^(127\.|::1$|localhost$)/.test(host);
@@ -642,6 +667,23 @@ export async function startPreviewApi({ port = 8787, host = '127.0.0.1', rendere
         const written = writeSidecar(workspace, name, putBody.sidecar);
         if (!written.ok) return fail(res, STORE_STATUS[written.code] ?? 500, written.code, written.message, written.errors ? { errors: written.errors } : {}, cors);
         return sendJson(res, 200, { ok: true, file: written.file, bytes: written.bytes }, cors);
+      }
+
+      // /fonts: the converted fonts a page uses, for a renderer that runs in the browser. Read-only.
+      if (route === '/fonts' || route.startsWith('/fonts/')) {
+        if (req.method !== 'GET') return fail(res, 405, 'method_not_allowed', '/fonts accepts GET', {}, { ...cors, Allow: 'GET' });
+        if (route === '/fonts' || route === '/fonts/') {
+          if (fontsDir === undefined) return sendJson(res, 200, { ok: true, fonts: [] }, cors);
+          const listed = listFonts(fontsDir);
+          if (!listed.ok) return fail(res, FONT_STATUS[listed.code] ?? 500, listed.code, listed.message, {}, cors);
+          return sendJson(res, 200, { ok: true, fonts: listed.fonts.map(({ key, bytes }) => ({ key, bytes })) }, cors);
+        }
+        const fontKey = decodeURIComponentSafe(route.slice('/fonts/'.length));
+        if (fontsDir === undefined) return fail(res, 404, 'font_not_found', 'no fonts directory is configured: start the server with --fonts <dir> (the directory of converted <key>.bin fonts)', {}, cors);
+        const font = readFont(fontsDir, fontKey ?? '');
+        if (!font.ok) return fail(res, FONT_STATUS[font.code] ?? 500, font.code, font.message, {}, cors);
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': font.data.length, 'Cache-Control': 'no-store', ...cors });
+        return res.end(font.data);
       }
 
       const allowedMethod = { '/render': 'POST', '/ir/validate': 'POST', '/registry': 'GET', '/health': 'GET' }[route];

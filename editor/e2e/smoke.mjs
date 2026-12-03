@@ -70,9 +70,23 @@ const step = async (label, fn) => {
 const scratch = mkdtempSync(join(tmpdir(), 'editor-e2e-'));
 const workspace = join(scratch, 'workspace');
 mkdirSync(workspace);
+
+// A converted custom font for the preview API's --fonts directory: lv_font_conv on the first TrueType file found.
+const fontsDir = join(scratch, 'fonts');
+mkdirSync(fontsDir);
+const FONT_KEY = 'e2e_font_28';
+const fontSource = [
+  '/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf',
+  '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
+  '/usr/share/fonts/TTF/DejaVuSans-Bold.ttf',
+].find((candidate) => existsSync(candidate)) ?? null;
+if (fontSource !== null) {
+  const converted = spawnSync(join(repoRoot, 'node_modules', '.bin', 'lv_font_conv'), ['--font', fontSource, '--size', '28', '--bpp', '4', '--range', '0x20-0x7F', '--format', 'bin', '--no-compress', '-o', join(fontsDir, `${FONT_KEY}.bin`)], { encoding: 'utf8' });
+  if (converted.status !== 0) throw new Error(`lv_font_conv could not convert ${fontSource}: ${converted.stderr}`);
+}
 let browser;
 try {
-  const api = start(process.execPath, [join(repoRoot, 'src', 'cli.mjs'), '--preview-api', '--port', String(apiPort), '--workspace', workspace], { cwd: repoRoot });
+  const api = start(process.execPath, [join(repoRoot, 'src', 'cli.mjs'), '--preview-api', '--port', String(apiPort), '--workspace', workspace, '--fonts', fontsDir], { cwd: repoRoot });
   const web = start(process.execPath, [join(editorRoot, 'node_modules', 'vite', 'bin', 'vite.js'), 'preview', '--port', String(webPort), '--strictPort', '--host', '127.0.0.1'], {
     cwd: editorRoot,
     env: { ...process.env, HTML2LVGL_PREVIEW_URL: apiUrl },
@@ -787,6 +801,69 @@ try {
     assert.equal(await depthOf('item_b'), 2);
     await page.getByTestId('moved-item_c').waitFor({ timeout: 2000 });
     assert.match(await editCount(), /^\d+ edits$/);
+  });
+
+
+  await step('a custom font from the --fonts directory is drawn by the picture, pixel for pixel as the native render program draws it', async () => {
+    if (fontSource === null) {
+      if (process.env.CI) throw new Error('no TrueType font was found to convert (install fonts-dejavu-core or fonts-liberation)');
+      console.log('     (skipped: no TrueType font found to convert)');
+      return;
+    }
+    const fontPage = (fontName) => ({
+      format: 'html2lvgl-ir', irVersion: 1, name: 'fontpage', screenMode: false, subjects: [], assets: [], timelines: [],
+      view: {
+        tag: 'view',
+        attrs: { name: 'fontpage', width: 320, height: 120, style_bg_color: '0xffffff', style_border_width: 0, style_pad_all: 0, scrollable: 'false' },
+        children: [{ tag: 'lv_label', attrs: { name: 'headline', x: 10, y: 10, text: 'Wag 123 gjpq', style_text_font: fontName, style_text_color: '0x000000' }, children: [] }],
+      },
+    });
+    // The reference: the preview API, whose render program reads the --fonts directory itself.
+    const reference = async (fontName) => {
+      const answer = await (await fetch(`${apiUrl}/render?format=json`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ir: fontPage(fontName) }) })).json();
+      assert.ok(answer.ok, `the preview API could not render the font page: ${JSON.stringify(answer)}`);
+      return answer.png;
+    };
+    const withFont = await reference(FONT_KEY);
+    const plain = await reference('montserrat_28');
+    assert.notEqual(withFont, plain, 'the font made no difference to the reference picture, so this test would prove nothing');
+
+    const irFile = join(scratch, 'fontpage.json');
+    writeFileSync(irFile, JSON.stringify(fontPage(FONT_KEY)));
+    await page.getByTestId('file-input').setInputFiles(irFile);
+    await page.getByTestId('tree-row-headline').waitFor({ timeout: 15000 });
+
+    // Compare decoded pixels (the PNG bytes differ between encoders). Wait for the editor's picture to settle on the reference.
+    const compare = (target) => page.evaluate(async ({ reference, other }) => {
+      const pixelsOf = async (src) => {
+        const image = new Image();
+        image.src = src;
+        await image.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = image.naturalWidth;
+        canvas.height = image.naturalHeight;
+        const context = canvas.getContext('2d');
+        context.drawImage(image, 0, 0);
+        return context.getImageData(0, 0, canvas.width, canvas.height).data;
+      };
+      const same = (a, b) => a.length === b.length && a.every((value, index) => value === b[index]);
+      const shown = document.querySelector('[data-testid=canvas] img');
+      if (shown === null) return { sameAsReference: false, sameAsPlain: false, width: 0 };
+      const mine = await pixelsOf(shown.currentSrc || shown.src);
+      return {
+        sameAsReference: same(mine, await pixelsOf(`data:image/png;base64,${reference}`)),
+        sameAsPlain: same(mine, await pixelsOf(`data:image/png;base64,${other}`)),
+        width: shown.naturalWidth,
+      };
+    }, target);
+    let outcome = { sameAsReference: false, sameAsPlain: false, width: 0 };
+    for (let attempt = 0; attempt < 75 && !outcome.sameAsReference; attempt += 1) {
+      outcome = await compare({ reference: withFont, other: plain });
+      if (!outcome.sameAsReference) await sleep(200);
+    }
+    assert.equal(outcome.width, 320, 'the editor shows the font page');
+    assert.equal(outcome.sameAsReference, true, `the editor's picture is not the one the native render program draws with the font (it matches the plain Montserrat picture: ${outcome.sameAsPlain})`);
+    assert.equal(outcome.sameAsPlain, false);
   });
 
   // The invalid-IR step provokes a 422 on purpose, and the browser logs every failed request.

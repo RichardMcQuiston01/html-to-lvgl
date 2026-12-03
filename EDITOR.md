@@ -213,7 +213,9 @@ What the build found that the editor would have to live with (details in [spike/
 
 So the WebAssembly engine is about 15 ms faster at the median, not an order of magnitude: the 2.5 ms render is a small part of what an edit costs, next to the 120 ms wait, the browser's own work and the picture decode. The reasons to prefer it are the ones in the comparison table (no native binary, no server process for rendering, static deployment), not speed. The in-page converter also adds about 132 KB to the editor's JavaScript (about 42 KB gzipped; 489 KB before, 622 KB after), and the `.wasm` is a separate 450 KB gzipped download that starts on first use.
 
-Not done: custom fonts. Only the built-in Montserrat sizes are in the WebAssembly instance, which matches what the editor asks the preview API for today (it sends no fonts either). `api.c` can load a font `.bin` from memory, so adding them is a staging call per font.
+**Custom fonts** (added after the spike). Neither engine could show one before: the render API's `fonts` option was for in-process callers only and the CLI never set it. Now `html2lvgl --preview-api --fonts <dir>` takes a directory of converted fonts (`<key>.bin`, the `fonts/` folder a `--font-map` conversion writes; the key is the name the page's XML uses, such as `liberation_sans_700_28`). The preview API's render program is given every font in it, read again on each render, so a font converted while the editor is open is used on the next render. `GET /fonts` lists them (key and size, never a server path) and `GET /fonts/<key>` serves one, so the in-page renderer can load the same fonts. The editor fetches them when it starts and whenever a page is opened, and stages them in the WebAssembly instance.
+
+Two limits come from LVGL. A font that is registered cannot be replaced, so when a font's bytes change (or one is removed) the editor starts a fresh WebAssembly instance and loads everything again (a new instance took about 4 ms in Node; not measured in a browser; an unchanged set of fonts costs nothing). And a font the page names but the directory lacks is drawn in LVGL's default font, as in the render program, with LVGL's own log line and no editor message. The directory is read-only to the server (no uploads), only regular `<key>.bin` files up to 16 MB are listed, and links are skipped. The browser test converts a TrueType font with `lv_font_conv`, opens a page that uses it, and checks that the editor's picture is pixel-identical to the native render program's on both engines.
 
 [Back to Top](#editor)
 
@@ -309,7 +311,7 @@ The honest fix is a layout dump from the engine. After the final frame, the rend
 | Preview API shape unverified | Lane C code was not available. Re-read `src/render-api.mjs` before starting the client. |
 | Fidelity versus the browser | The render may not match the original web page; the editor shows the LVGL result, which is what matters, but users may be surprised. |
 | Security | The server runs a native binary on generated XML. Keep it on loopback with a timeout. |
-| WebAssembly feasibility | Answered by the M5 spike and the `WasmRenderer` built on it: it works (XML runtime, PNG, size, pixel parity, the editor's whole browser test). Open: custom fonts in the instance, and where the `.wasm` is hosted for a deployed editor. |
+| WebAssembly feasibility | Answered by the M5 spike and the `WasmRenderer` built on it: it works (XML runtime, PNG, size, pixel parity, the editor's whole browser test). Open: where the `.wasm` is hosted for a deployed editor. |
 | Tailwind fit | Tailwind suits the panels. The canvas overlay is plain CSS. No conflict expected. |
 
 ### Build plan
@@ -329,7 +331,7 @@ The editor is a Vite, React and Tailwind single-page app in `editor/`, separate 
 
 ```bash
 html2lvgl --build-render            # once: builds the LVGL render program (git, cmake, a C compiler)
-html2lvgl --preview-api --workspace .   # terminal 1: the preview API on 127.0.0.1:8787; --workspace is the directory the sidecars are saved in
+html2lvgl --preview-api --workspace .   # terminal 1: the preview API on 127.0.0.1:8787; --workspace is the directory the sidecars are saved in (add --fonts <dir> for custom fonts)
 cd editor && npm ci && npm run dev  # terminal 2: the editor, with /api proxied to the preview API
 ```
 

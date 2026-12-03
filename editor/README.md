@@ -13,4 +13,4 @@ Optionally, draw with LVGL in WebAssembly in the page instead of through the pre
 npm run build:wasm   # writes public/wasm/; then npm run dev or npm run build
 ```
 
-`?engine=api` or `?engine=wasm` in the editor's URL forces one engine. This directory is not part of the published npm package.
+`?engine=api` or `?engine=wasm` in the editor's URL forces one engine. To preview a page that uses custom fonts, start the preview API with `--fonts <dir>` (the directory of converted `<key>.bin` fonts); both engines then draw them. This directory is not part of the published npm package.

@@ -1,5 +1,5 @@
 import { renderIr, type RenderOptions } from './api';
-import type { ApiResult, IrDocument, RenderResponse, SidecarOverrides, Size } from './types';
+import type { ApiResult, FontData, IrDocument, RenderResponse, SidecarOverrides, Size } from './types';
 
 /** Which engine drew the picture. */
 export type RendererEngine = 'wasm' | 'api';
@@ -21,6 +21,12 @@ export interface RenderRequestOptions {
 export interface Renderer {
   readonly engine: RendererEngine;
   render(ir: IrDocument, size: Size, options?: RenderRequestOptions): Promise<ApiResult<RenderResponse>>;
+  /**
+   * The converted fonts the page may use, for a renderer that has to be given
+   * them (the WebAssembly one). The preview API's render program reads them from
+   * its own `--fonts` directory, so the API renderer has no use for this.
+   */
+  setFonts?(fonts: readonly FontData[]): void;
 }
 
 /** The renderer that asks the preview API (`POST /render`), which runs the native LVGL render program. */

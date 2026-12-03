@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkHealth, fetchRegistry, fetchSidecar, renderIr, saveSidecar } from '../src/lib/api';
+import { checkHealth, fetchFontBytes, fetchFonts, fetchRegistry, fetchSidecar, renderIr, saveSidecar } from '../src/lib/api';
 import type { IrDocument } from '../src/lib/types';
 
 const ir = { format: 'html2lvgl-ir', irVersion: 1, name: 'x', view: { tag: 'view', attrs: {}, children: [] } } as unknown as IrDocument;
@@ -96,5 +96,55 @@ describe('sidecar calls', () => {
     const bad = { ok: false, code: 'sidecar_invalid', message: 'not a valid sidecar', errors: ['nodes.card.remove must be a boolean'] };
     const result = await saveSidecar('page', sidecar, { fetchFn: fakeFetch(422, bad) });
     expect(result.ok === false && result.failure.errors).toEqual(['nodes.card.remove must be a boolean']);
+  });
+});
+
+describe('fetchFonts', () => {
+  it('lists the fonts and ignores anything malformed in the list', async () => {
+    const seen: { url?: string } = {};
+    const body = { ok: true, fonts: [{ key: 'liberation_28', bytes: 120 }, { key: 7 }, null, { key: 'mono_12', bytes: 90 }] };
+    const result = await fetchFonts({ fetchFn: fakeFetch(200, body, seen) });
+    expect(result).toEqual({ ok: true, value: [{ key: 'liberation_28', bytes: 120 }, { key: 'mono_12', bytes: 90 }] });
+    expect(seen.url).toBe('/api/fonts');
+  });
+
+  it('is an empty list when the server has none', async () => {
+    expect(await fetchFonts({ fetchFn: fakeFetch(200, { ok: true, fonts: [] }) })).toEqual({ ok: true, value: [] });
+  });
+
+  it('says so when the response has no list, and when the API cannot be reached', async () => {
+    const odd = await fetchFonts({ fetchFn: fakeFetch(200, { ok: true }) });
+    expect(odd.ok).toBe(false);
+    if (!odd.ok) expect(odd.failure.code).toBe('invalid_response');
+    const down = await fetchFonts({ fetchFn: (async () => { throw new TypeError('connection refused'); }) as unknown as typeof fetch });
+    expect(down.ok).toBe(false);
+    if (!down.ok) expect(down.failure.code).toBe('preview_api_unreachable');
+  });
+});
+
+describe('fetchFontBytes', () => {
+  it('returns the raw bytes of a font, asking for it by an encoded key', async () => {
+    const seen: { url?: string } = {};
+    const bytes = new Uint8Array([0, 1, 2, 250, 251, 252]);
+    const fetchFn = (async (url: string) => {
+      seen.url = url;
+      return new Response(bytes, { status: 200 });
+    }) as unknown as typeof fetch;
+    const result = await fetchFontBytes('a b', { fetchFn });
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(Array.from(result.value)).toEqual(Array.from(bytes));
+    expect(seen.url).toBe('/api/fonts/a%20b');
+  });
+
+  it('keeps the server\'s code and message when the font is not there', async () => {
+    const result = await fetchFontBytes('nope_28', { fetchFn: fakeFetch(404, { ok: false, code: 'font_not_found', message: 'no font "nope_28" in the fonts directory' }) });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.failure).toMatchObject({ code: 'font_not_found', status: 404, message: 'no font "nope_28" in the fonts directory' });
+  });
+
+  it('reports a failure that is not JSON by its status', async () => {
+    const result = await fetchFontBytes('x_1', { fetchFn: fakeFetch(502, 'Bad Gateway') });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.failure.status).toBe(502);
   });
 });
