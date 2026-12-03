@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+Nothing in the npm package changes: this is all in the editor (`editor/`, which is not published).
+
+### Added
+
+- **The editor can be hosted as a static site.** `npm run build:static` in `editor/` builds LVGL for WebAssembly and the editor, and checks the result: a `dist-static/` folder to upload to any file host, with no server code at all. The URLs are relative, so it works from the root of a host or from any sub-path, and the `.wasm` and its glue are bundled with a content hash in their names, so a redeploy is never served from a stale cache. Before this the editor's page was blank under a sub-path (it asked for `/assets/...` from the host root), and the `.wasm` was an unversioned loose file that had to be copied in by hand. Without a preview API a static site opens IR files, draws, and edits; it cannot save a sidecar or load custom fonts, and says so. `scripts/check-static.mjs` (`npm run check:static`) checks a build without a browser, `e2e/static.mjs` (`npm run e2e:static`) serves it from a sub-path with a bare file server and drives it in Chromium, and CI runs both, keeps the site as the `editor-static` artifact for two weeks, and adds the sub-path check to the editor job. `--api-base <url>` builds a site for a preview API elsewhere. See [EDITOR.md](EDITOR.md#hosting-the-editor-as-a-static-site).
+
+### Changed
+
+- **With no preview API the editor is calm.** A host that answers `/api/...` with a page (a static host's 404, or `index.html` for every path) is now treated as "no preview API here", not as a broken response, so the page no longer shows "LOAD invalid_response" and "FONTS invalid_response" errors and no longer asks for a sidecar and fonts it cannot get. The editor probes once at start (`/api/health`), or not at all in a build made with `VITE_PREVIEW_API=off`; the "Preview API: offline" badge explains, and Save says why it is off. Start the preview API and reload to use it.
+- **The WebAssembly build goes in `editor/wasm/`** (git-ignored) instead of `editor/public/wasm/`, and `vite build` bundles it. If you built it before, run `npm run build:wasm` again. `VITE_API_BASE` sets where a build looks for the preview API (default `/api`).
+- **`vite build` always makes a production build.** A shell that exports `NODE_ENV=development` made it bundle React's development build without a word: about 50% bigger and slower, and it runs effects twice. The config now warns and builds for production, and `check:static` fails on a development bundle.
+
+### Fixed
+
+- **Two numbers about the editor's WebAssembly renderer were wrong.** Measured on production builds, an edit shows in the editor in about 143 ms with either engine (the earlier "about 15 ms sooner" came from React development builds and is within noise), and the in-page converter adds 138 KB (43 KB gzipped) to the editor's JavaScript, which is 274 KB before and 412 KB after (the earlier 489 and 622 KB were development builds; the 43 KB gzipped figure stands). Corrected in [EDITOR.md](EDITOR.md#spike-result-m5); the 0.12.0 entry above is left as written.
+
 ## [0.13.0] - 2026-12-01
 
 This release adds `--fonts <dir>` to `html2lvgl --preview-api`, so pages that use custom fonts can be previewed in the editor; nothing else in the converter changes. Generated output is identical to 0.12.0, and the render program's sources are unchanged, so there is nothing to rebuild. The editor itself is in the repository and not in the npm package. The version is a minor bump for the new option, the new `GET /fonts` routes and the new `src/fonts-dir.mjs`.

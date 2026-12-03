@@ -26,6 +26,15 @@ import type { ApiFailure, FontData, IrDocument, RenderResponse, SidecarOverrides
 /** Used when an IR's root view has no pixel size. */
 const DEFAULT_SIZE: Size = { width: 320, height: 240 };
 
+/**
+ * Build the editor with `VITE_PREVIEW_API=off` for a static site that has no preview API behind it: the editor then
+ * never asks for one, and previews in the browser only.
+ */
+const PREVIEW_API_OFF: boolean = import.meta.env['VITE_PREVIEW_API'] === 'off';
+
+/** Is there a preview API? Decided once, at start; a preview API started later needs a reload. */
+type ApiProbe = 'checking' | 'present' | 'absent';
+
 /** Wait this long after the last edit before rendering, so typing a value is one render. */
 const RENDER_DELAY_MS = 120;
 
@@ -49,7 +58,8 @@ export function App() {
   const [openCount, setOpenCount] = useState<number>(0);
   const [parseErrors, setParseErrors] = useState<string[]>([]);
   const [render, setRender] = useState<RenderState>({ status: 'idle' });
-  const [apiState, setApiState] = useState<ApiState>('checking');
+  const [apiState, setApiState] = useState<ApiState>(PREVIEW_API_OFF ? 'offline' : 'checking');
+  const [apiProbe, setApiProbe] = useState<ApiProbe>(PREVIEW_API_OFF ? 'absent' : 'checking');
   /** Who draws the picture: LVGL in WebAssembly in this page, or the preview API's render program. Null until chosen. */
   const [renderer, setRenderer] = useState<Renderer | null>(null);
   const [rendererNote, setRendererNote] = useState<string | null>(null);
@@ -137,7 +147,7 @@ export function App() {
   // the page has to be given them; the API's own render program reads that directory itself. Read again when a
   // page is opened, so a font converted since shows up.
   useEffect(() => {
-    if (renderer === null || renderer.setFonts === undefined) return undefined;
+    if (renderer === null || renderer.setFonts === undefined || apiProbe !== 'present') return undefined;
     const controller = new AbortController();
     void (async () => {
       const listed = await fetchFonts({ signal: controller.signal });
@@ -167,21 +177,29 @@ export function App() {
       }
     })();
     return () => controller.abort();
-  }, [renderer, ir, openCount]);
+  }, [renderer, ir, openCount, apiProbe]);
 
   // Is the preview API there at all? (A render failure above also updates this.)
   useEffect(() => {
+    if (PREVIEW_API_OFF) return undefined;
     const controller = new AbortController();
     void (async () => {
       const result = await checkHealth({ signal: controller.signal });
       if (controller.signal.aborted) return;
       setApiState(result.ok ? 'online' : 'offline');
+      setApiProbe(result.ok ? 'present' : 'absent');
     })();
     return () => controller.abort();
   }, []);
 
-  // Load the page's saved sidecar when a page is opened.
+  // Load the page's saved sidecar when a page is opened. With no preview API there is nowhere to save, which is
+  // not an error (a static site): Save says why, and nothing is requested.
   useEffect(() => {
+    if (apiProbe === 'checking') return undefined;
+    if (apiProbe === 'absent') {
+      setWorkspace('off');
+      return undefined;
+    }
     const controller = new AbortController();
     void (async () => {
       const result = await fetchSidecar(ir.name, { signal: controller.signal });
@@ -200,7 +218,7 @@ export function App() {
       }
     })();
     return () => controller.abort();
-  }, [ir, openCount]);
+  }, [ir, openCount, apiProbe]);
 
   // Closing the tab with unsaved edits asks first.
   useEffect(() => {

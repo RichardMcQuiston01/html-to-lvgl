@@ -12,7 +12,10 @@
     "test": "vitest run",
     "generate:types": "node scripts/generate-types.mjs",
     "e2e": "node e2e/smoke.mjs",
-    "build:wasm": "node scripts/build-wasm.mjs"
+    "build:wasm": "node scripts/build-wasm.mjs",
+    "build:static": "node scripts/build-static.mjs",
+    "check:static": "node scripts/check-static.mjs",
+    "e2e:static": "node e2e/static.mjs"
   },
   "dependencies": {
     "react": "^19.3.1",

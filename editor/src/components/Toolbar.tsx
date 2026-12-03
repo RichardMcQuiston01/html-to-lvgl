@@ -36,6 +36,9 @@ interface ToolbarProps {
 
 const buttonClass = 'rounded border border-slate-300 px-3 py-1 text-xs hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent dark:border-slate-600 dark:hover:bg-slate-800';
 
+/** Why the badge says offline, for someone who has not started one (a static site never has). */
+const OFFLINE_HINT = 'No preview API is answering, so pictures are drawn in the browser (when WebAssembly is available) and nothing is saved to or loaded from a file. Start html2lvgl --preview-api and reload the editor to save sidecars and use custom fonts.';
+
 const API_BADGE: Record<ApiState, { label: string; className: string }> = {
   checking: { label: 'Preview API: checking', className: 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200' },
   online: { label: 'Preview API: online', className: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900 dark:text-emerald-200' },
@@ -118,7 +121,7 @@ export function Toolbar({ fileName, apiState, engine, engineNote, engineUsable, 
             ))}
           </select>
         </label>
-        <span className={`rounded-full px-2 py-0.5 text-xs ${badge.className}`} data-testid="api-state">
+        <span className={`rounded-full px-2 py-0.5 text-xs ${badge.className}`} title={apiState === 'offline' ? OFFLINE_HINT : undefined} data-testid="api-state">
           {badge.label}
         </span>
       </div>
