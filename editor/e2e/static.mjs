@@ -311,6 +311,179 @@ try {
     assert.match(await page.getByTestId('diagnostics').innerText(), new RegExp(`not loaded[^\\n]*${FONT_KEY}`));
   });
 
+  // ---- Work kept in this browser (IndexedDB) ----------------------------------------------------------------
+  /** What the browser's database holds right now: the kept session (or null) and the kept font keys. */
+  const kept = (target = page) =>
+    target.evaluate(
+      () =>
+        new Promise((resolve) => {
+          const open = indexedDB.open('html2lvgl-editor');
+          open.onerror = () => resolve({ error: String(open.error) });
+          open.onsuccess = () => {
+            const database = open.result;
+            const transaction = database.transaction(['session', 'fonts'], 'readonly');
+            const session = transaction.objectStore('session').get('current');
+            const fonts = transaction.objectStore('fonts').getAllKeys();
+            transaction.oncomplete = () => {
+              database.close();
+              resolve({ session: session.result ?? null, fonts: fonts.result });
+            };
+          };
+        }),
+    );
+  /** Wait for the database to hold what a test expects (a write follows the edit by a moment). */
+  const waitKept = async (holds, what) => {
+    let state = null;
+    for (let attempt = 0; attempt < 80; attempt += 1) {
+      state = await kept();
+      if (holds(state)) return state;
+      await sleep(100);
+    }
+    assert.fail(`${what}; the database holds ${JSON.stringify(state).slice(0, 300)}`);
+  };
+  const waitRestored = async () => {
+    await page.getByTestId('storage-notice').waitFor({ timeout: 10000 });
+    await canvas.locator('img').waitFor({ timeout: 15000 });
+  };
+
+  await step('edits are kept with the page they belong to, and come back after a reload (undo history does not)', async () => {
+    await page.getByTestId('tree-row-headline').click();
+    const input = page.getByTestId('attr-x');
+    await input.fill('40');
+    await input.press('Enter');
+    assert.equal(await page.getByTestId('edit-count').innerText(), '1 edit · unsaved');
+    const state = await waitKept((held) => held.session?.sidecar?.nodes?.headline?.attrs?.x === 40, 'the edit was not written to the browser');
+    assert.equal(state.session.fileName, 'fontpage.json');
+    assert.deepEqual(state.session.savedSidecar, { version: 1, nodes: {} }, 'what is unsaved is measured against the saved state, which is kept too');
+
+    page.once('dialog', (dialog) => void dialog.dismiss()); // a reload with unsaved edits must not ask: they are kept
+    await page.reload();
+    await waitRestored();
+    assert.equal(await page.getByTestId('storage-notice').getAttribute('data-kind'), 'restored');
+    assert.equal(await page.getByTestId('storage-restored-name').innerText(), 'fontpage.json');
+    assert.match(await page.getByTestId('storage-notice').innerText(), /with 1 edit\./);
+    assert.equal(await page.getByTestId('edit-count').innerText(), '1 edit · unsaved');
+    await page.getByTestId('tree-row-headline').click();
+    assert.equal(await page.getByTestId('attr-x').inputValue(), '40');
+    assert.equal(await page.getByTestId('undo').isDisabled(), true, 'undo history is not kept');
+    await page.waitForFunction(() => {
+      const img = document.querySelector('[data-testid=canvas] img');
+      return img instanceof HTMLImageElement && img.naturalWidth === 320 && img.naturalHeight === 120;
+    }, null, { timeout: 15000 });
+  });
+
+  const fontPath = join(siteRoot, 'fonts', `${FONT_KEY}.bin`);
+  await step('opened fonts are kept too: after a reload the page is drawn in the font straight away', async () => {
+    if (!existsSync(fontPath)) {
+      if (process.env.CI) throw new Error('the font step did not leave a converted font to open');
+      console.log('     (skipped: no TrueType font found to convert)');
+      return;
+    }
+    const before = await pictureHash();
+    await page.getByTestId('font-input').setInputFiles(fontPath);
+    await page.getByTestId('fonts-count').waitFor({ timeout: 5000 });
+    await waitKept((held) => held.fonts.length === 1 && held.fonts[0] === FONT_KEY, 'the font was not written to the browser');
+    let withFont = before;
+    for (let attempt = 0; attempt < 50 && withFont === before; attempt += 1) {
+      await sleep(200);
+      withFont = await pictureHash();
+    }
+    assert.notEqual(withFont, before, 'the font did not change the picture');
+
+    await page.reload();
+    await waitRestored();
+    await page.getByTestId('fonts-count').waitFor({ timeout: 5000 });
+    assert.match(await page.getByTestId('fonts-count').innerText(), /Fonts: 1/);
+    let after = null;
+    for (let attempt = 0; attempt < 50 && after !== withFont; attempt += 1) {
+      await sleep(200);
+      after = await pictureHash();
+    }
+    assert.equal(after, withFont, 'after the reload the page was not drawn in the kept font');
+    assert.doesNotMatch(await page.getByTestId('diagnostics').innerText(), /not loaded/);
+  });
+
+  await step('Start fresh forgets the page and its edits, and keeps the fonts', async () => {
+    await page.getByTestId('storage-start-fresh').click();
+    await page.getByTestId('file-name').filter({ hasText: 'example' }).waitFor({ timeout: 5000 });
+    assert.equal(await page.getByTestId('storage-notice').count(), 0);
+    assert.equal(await page.getByTestId('edit-count').innerText(), 'no edits');
+    const state = await waitKept((held) => held.session === null, 'the session was not forgotten');
+    if (existsSync(fontPath)) assert.deepEqual(state.fonts, [FONT_KEY]);
+    await page.reload();
+    await canvas.locator('img').waitFor({ timeout: 15000 });
+    await page.getByTestId('file-name').filter({ hasText: 'example' }).waitFor({ timeout: 5000 });
+    assert.equal(await page.getByTestId('storage-notice').count(), 0, 'nothing was kept, so nothing is restored');
+    if (existsSync(fontPath)) await page.getByTestId('fonts-count').waitFor({ timeout: 5000 });
+  });
+
+  await step('forgetting the fonts forgets them for good', async () => {
+    if (!existsSync(fontPath)) {
+      if (process.env.CI) throw new Error('the font step did not leave a converted font to open');
+      return;
+    }
+    await page.getByTestId('clear-fonts').click();
+    await waitKept((held) => held.fonts.length === 0, 'the fonts were not forgotten');
+    await page.reload();
+    await canvas.locator('img').waitFor({ timeout: 15000 });
+    assert.equal(await page.getByTestId('fonts-count').count(), 0);
+  });
+
+  await step('a kept record that cannot be used is thrown away with a message, and the editor still opens', async () => {
+    await page.evaluate(
+      () =>
+        new Promise((resolve, reject) => {
+          const open = indexedDB.open('html2lvgl-editor');
+          open.onerror = () => reject(open.error);
+          open.onsuccess = () => {
+            const database = open.result;
+            const transaction = database.transaction(['session'], 'readwrite');
+            transaction.objectStore('session').put({ schema: 99, junk: true }, 'current');
+            transaction.oncomplete = () => {
+              database.close();
+              resolve(undefined);
+            };
+          };
+        }),
+    );
+    await page.reload();
+    await canvas.locator('img').waitFor({ timeout: 15000 });
+    await page.getByTestId('storage-notice').waitFor({ timeout: 5000 });
+    assert.equal(await page.getByTestId('storage-notice').getAttribute('data-kind'), 'discarded');
+    assert.match(await page.getByTestId('storage-notice').innerText(), /could not be restored.*different version of the editor.*thrown away/);
+    await page.getByTestId('file-name').filter({ hasText: 'example' }).waitFor({ timeout: 5000 });
+    await waitKept((held) => held.session === null, 'the unusable record was not removed');
+  });
+
+  await step('with no browser storage the editor says so, and edits, drawing and download still work', async () => {
+    const isolated = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+    try {
+      await isolated.addInitScript(() => {
+        Object.defineProperty(window, 'indexedDB', { value: undefined, configurable: true });
+      });
+      const bare = await isolated.newPage();
+      const bareErrors = [];
+      bare.on('pageerror', (error) => bareErrors.push(error.message));
+      await bare.goto(pageUrl);
+      await bare.getByTestId('canvas').locator('img').waitFor({ timeout: 20000 });
+      await bare.getByTestId('storage-notice').waitFor({ timeout: 5000 });
+      assert.equal(await bare.getByTestId('storage-notice').getAttribute('data-kind'), 'unavailable');
+      assert.match(await bare.getByTestId('storage-notice').innerText(), /not letting the editor keep anything/);
+      await bare.getByTestId('tree-row-card').click();
+      const input = bare.getByTestId('attr-height');
+      await input.fill('90');
+      await input.press('Enter');
+      await bare.waitForFunction(() => /×90$/.test(document.querySelector('[data-testid=properties-box]')?.textContent ?? ''), null, { timeout: 15000 });
+      const [download] = await Promise.all([bare.waitForEvent('download'), bare.getByTestId('download-sidecar').click()]);
+      assert.equal(download.suggestedFilename(), 'dashboard.lvgl.json');
+      await bare.getByTestId('storage-dismiss').click();
+      assert.equal(await bare.getByTestId('storage-notice').count(), 0);
+      assert.deepEqual(bareErrors, []);
+    } finally {
+      await isolated.close();
+    }
+  });
+
   await step('the page raised no errors', async () => {
     assert.deepEqual(pageErrors, []);
     const unexpected = responses.filter((r) => r.status >= 400 && !(r.url === '/api/health' && !noApiRequests));

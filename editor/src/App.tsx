@@ -3,6 +3,7 @@ import { AddWidgetBar } from './components/AddWidgetBar';
 import { CanvasView, type CanvasEditing } from './components/CanvasView';
 import { DiagnosticsPanel, type LabelledFailure } from './components/DiagnosticsPanel';
 import { PropertiesPanel } from './components/PropertiesPanel';
+import { StorageNotice, type StorageNoticeState } from './components/StorageNotice';
 import { Toolbar, type ApiState, type SaveState } from './components/Toolbar';
 import { TreePanel } from './components/TreePanel';
 import { EXAMPLE_FILE_NAME, EXAMPLE_IR } from './example';
@@ -12,6 +13,7 @@ import { canRedo, canUndo, createHistory, pushHistory, redoHistory, undoHistory,
 import { designSize, parseIrText } from './lib/irFile';
 import { chooseRenderer, createApiRenderer, readEnginePreference, type Renderer } from './lib/renderer';
 import { fontSignature, loadWasmRenderer } from './lib/wasmRenderer';
+import { STORAGE_SCHEMA, openBrowserStore, type BrowserStore } from './lib/browserStore';
 import { downloadText } from './lib/download';
 import { fontsUsed, mergeFonts, missingFonts, readFontFiles } from './lib/fontFiles';
 import { parseSidecarText, sidecarFileName, sidecarToText } from './lib/sidecarFile';
@@ -34,6 +36,12 @@ const DEFAULT_SIZE: Size = { width: 320, height: 240 };
  * never asks for one, and previews in the browser only.
  */
 const PREVIEW_API_OFF: boolean = import.meta.env['VITE_PREVIEW_API'] === 'off';
+
+/** How long after the last change the work is kept in the browser, so typing a value is one write. */
+const KEEP_DELAY_MS = 500;
+
+/** Restoring waits for the preview API's answer about a workspace; it never holds the editor up longer than this. */
+const RESTORE_LIMIT_MS = 4000;
 
 /** Is there a preview API? Decided once, at start; a preview API started later needs a reload. */
 type ApiProbe = 'checking' | 'present' | 'absent';
@@ -80,6 +88,13 @@ export function App() {
   const [fontFilesFailure, setFontFilesFailure] = useState<ApiFailure | null>(null);
   /** The sidecar was just downloaded (no workspace to save it in); true until the next edit. */
   const [downloaded, setDownloaded] = useState<boolean>(false);
+  /** The browser's database, once opened; null when there is none to use (lib/browserStore.ts). */
+  const [store, setStore] = useState<BrowserStore | null>(null);
+  const [storeOpened, setStoreOpened] = useState<boolean>(false);
+  /** The kept page and fonts are put back before anything is drawn, so the first picture is of the right page. */
+  const [restoreState, setRestoreState] = useState<'pending' | 'done'>('pending');
+  const [fontsRestored, setFontsRestored] = useState<boolean>(false);
+  const [storageNotice, setStorageNotice] = useState<StorageNoticeState | null>(null);
   /** The selected widget. A named widget is followed by name, so it stays selected when a move changes its place in the tree. */
   const [selection, setSelection] = useState<{ id: string; name: string | null } | null>(null);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
@@ -130,9 +145,126 @@ export function App() {
     };
   }, []);
 
+  // ---- Keeping work in this browser (lib/browserStore.ts) --------------------------------------------------------
+  // Open the browser's database once. With none to use, everything below simply does nothing and the person is told.
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const opened = await openBrowserStore();
+      if (cancelled) return;
+      setStore(opened);
+      setStoreOpened(true);
+      if (opened === null) setStorageNotice({ kind: 'unavailable' });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Put the opened fonts back. They do not depend on a workspace, so this does not wait for the preview API.
+  useEffect(() => {
+    if (!storeOpened) return undefined;
+    if (store === null) {
+      setFontsRestored(true);
+      return undefined;
+    }
+    let cancelled = false;
+    void (async () => {
+      const kept = await store.loadFonts();
+      if (cancelled) return;
+      if (kept.ok) {
+        if (kept.value.length > 0) setLocalFonts((current) => mergeFonts(kept.value, current));
+      } else {
+        setStorageNotice({ kind: 'discarded', message: `Fonts kept in this browser could not be read (${kept.message}).` });
+      }
+      setFontsRestored(true);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [storeOpened, store]);
+
+  // Put the page and its edits back, but only where there is no workspace: with one, the sidecar file is the truth and
+  // the preview API's answer replaces what is here. So this waits until it is known whether there is a workspace.
+  useEffect(() => {
+    if (!storeOpened || restoreState !== 'pending' || workspace === 'unknown') return undefined;
+    if (store === null || workspace === 'on') {
+      setRestoreState('done');
+      return undefined;
+    }
+    let cancelled = false;
+    void (async () => {
+      const kept = await store.loadSession();
+      if (cancelled) return;
+      if (!kept.ok) {
+        setStorageNotice({ kind: 'discarded', message: `Work kept in this browser could not be restored (${kept.message}), so it was thrown away.` });
+        void store.clearSession();
+      } else if (kept.value !== null) {
+        setIr(kept.value.ir);
+        setFileName(kept.value.fileName);
+        setOpenCount((count) => count + 1);
+        setHistory(createHistory(kept.value.sidecar));
+        setSavedSidecar(kept.value.savedSidecar);
+        setStorageNotice({ kind: 'restored', fileName: kept.value.fileName, edits: countEdits(kept.value.sidecar) });
+      }
+      setRestoreState('done');
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [storeOpened, store, restoreState, workspace]);
+
+  // Never wait for a preview API that does not give a clear answer: draw after a while whatever happened.
+  useEffect(() => {
+    const timer = setTimeout(() => setRestoreState('done'), RESTORE_LIMIT_MS);
+    return () => clearTimeout(timer);
+  }, []);
+
+  // Keep the page and its edits, a moment after the last change. Nothing worth keeping (the example, untouched) forgets it.
+  const keepWork = store !== null && workspace === 'off' && restoreState === 'done';
+  const keepSession = useCallback(async (): Promise<void> => {
+    if (store === null) return;
+    const nothingToKeep = fileName === EXAMPLE_FILE_NAME && countEdits(sidecar) === 0 && countEdits(savedSidecar) === 0;
+    const result = nothingToKeep ? await store.clearSession() : await store.saveSession({ schema: STORAGE_SCHEMA, fileName, ir, sidecar, savedSidecar, savedAt: Date.now() });
+    setStorageNotice((current) =>
+      result.ok ? (current?.kind === 'problem' ? null : current) : { kind: 'problem', message: `Your work could not be kept in this browser: ${result.message}` },
+    );
+  }, [store, ir, fileName, sidecar, savedSidecar]);
+  useEffect(() => {
+    if (!keepWork) return undefined;
+    const timer = setTimeout(() => void keepSession(), KEEP_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [keepWork, keepSession]);
+
+  // A tab that is closing or going away gets what is pending written now, without the wait.
+  const keepNow = useRef<() => Promise<void>>(() => Promise.resolve());
+  keepNow.current = keepWork ? keepSession : () => Promise.resolve();
+  useEffect(() => {
+    const flush = (): void => void keepNow.current();
+    const flushWhenHidden = (): void => {
+      if (document.visibilityState === 'hidden') flush();
+    };
+    window.addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', flushWhenHidden);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      document.removeEventListener('visibilitychange', flushWhenHidden);
+    };
+  }, []);
+
+  // Keep the opened fonts, after the kept ones were put back (so an empty list does not wipe them first).
+  useEffect(() => {
+    if (store === null || !fontsRestored) return;
+    void store.saveFonts(localFonts).then((result) => {
+      if (!result.ok) setStorageNotice({ kind: 'problem', message: `Your fonts could not be kept in this browser: ${result.message}` });
+    });
+  }, [store, fontsRestored, localFonts]);
+
   // The fonts the renderer is given. Given before the render effect below runs, in the same pass, so a render
   // always sees them; redrawn only when a font was added, changed or removed (compared by content, not size).
   const fonts = useMemo(() => mergeFonts(apiFonts, localFonts), [apiFonts, localFonts]);
+  /** Nothing is drawn until what was kept has been put back. */
+  const restoring = restoreState === 'pending' || !fontsRestored;
   useEffect(() => {
     if (renderer === null || renderer.setFonts === undefined) return;
     renderer.setFonts(fonts);
@@ -151,7 +283,7 @@ export function App() {
 
   // Render whenever the IR or the edits change. A newer request cancels the one in flight.
   useEffect(() => {
-    if (renderer === null) return undefined;
+    if (renderer === null || restoring) return undefined;
     const controller = new AbortController();
     const timer = setTimeout(() => {
       setRender((current) => ({
@@ -170,7 +302,7 @@ export function App() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [ir, sidecar, renderer, fontsVersion]);
+  }, [ir, sidecar, renderer, fontsVersion, restoring]);
 
   // The converted fonts a page may use come from the preview API's --fonts directory. A renderer that runs in
   // the page has to be given them; the API's own render program reads that directory itself. Read again when a
@@ -243,15 +375,15 @@ export function App() {
     return () => controller.abort();
   }, [ir, openCount, apiProbe]);
 
-  // Closing the tab with unsaved edits asks first.
+  // Closing the tab with unsaved edits asks first, unless this browser is keeping them (they are there next visit).
   useEffect(() => {
-    if (!dirty) return undefined;
+    if (!dirty || keepWork) return undefined;
     const warn = (event: BeforeUnloadEvent): void => {
       event.preventDefault();
     };
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [dirty]);
+  }, [dirty, keepWork]);
 
   const edit = useCallback((change: (current: SidecarOverrides) => SidecarOverrides) => {
     setHistory((current) => pushHistory(current, change(current.present), sidecarsEqual));
@@ -504,9 +636,10 @@ export function App() {
   }, [save, undo, redo, editing, selectedName, selectedRow, removedIds, onRemoveNode, onStep]);
 
   const openIr = useCallback(
-    (next: IrDocument, name: string) => {
+    (next: IrDocument, name: string, force: boolean = false) => {
       const unsaved = countDifferences(sidecar, savedSidecar);
-      if (dirty && !window.confirm(`Discard ${unsaved} unsaved edit${unsaved === 1 ? '' : 's'} to ${fileName}?`)) return;
+      if (!force && dirty && !window.confirm(`Discard ${unsaved} unsaved edit${unsaved === 1 ? '' : 's'} to ${fileName}?`)) return;
+      setStorageNotice((current) => (current?.kind === 'restored' ? null : current)); // it is about the page that is being replaced
       setIr(next);
       setOpenCount((count) => count + 1);
       setFileName(name);
@@ -522,6 +655,9 @@ export function App() {
     },
     [dirty, sidecar, savedSidecar, fileName],
   );
+
+  /** Forget the restored page and its edits and open the example (the person asked; no second question). */
+  const startFresh = useCallback(() => openIr(EXAMPLE_IR, EXAMPLE_FILE_NAME, true), [openIr]);
 
   const onOpenFile = useCallback(
     async (file: File) => {
@@ -613,6 +749,9 @@ export function App() {
         onLoadExample={() => openIr(EXAMPLE_IR, EXAMPLE_FILE_NAME)}
         onZoomChange={setZoom}
       />
+      {storageNotice !== null && !(storageNotice.kind === 'unavailable' && workspace !== 'off') && (
+        <StorageNotice notice={storageNotice} onStartFresh={startFresh} onDismiss={() => setStorageNotice(null)} />
+      )}
       <main className="grid min-h-0 flex-1 grid-cols-[18rem_1fr_22rem]">
         <aside className="flex min-h-0 flex-col border-r border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
           <AddWidgetBar placement={placement} onAdd={addWidget} />
