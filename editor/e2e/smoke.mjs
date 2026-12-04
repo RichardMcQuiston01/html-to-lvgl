@@ -804,6 +804,27 @@ try {
   });
 
 
+  await step('with a preview API workspace nothing is kept in the browser: the sidecar file is the truth', async () => {
+    const state = await page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          const open = indexedDB.open('html2lvgl-editor');
+          open.onerror = () => resolve({ error: String(open.error) });
+          open.onsuccess = () => {
+            const database = open.result;
+            const transaction = database.transaction(['session'], 'readonly');
+            const count = transaction.objectStore('session').count();
+            transaction.oncomplete = () => {
+              database.close();
+              resolve({ sessions: count.result });
+            };
+          };
+        }),
+    );
+    assert.deepEqual(state, { sessions: 0 }, 'edits were kept in the browser although the workspace saves them');
+    assert.equal(await page.getByTestId('storage-notice').count(), 0);
+  });
+
   await step('a custom font from the --fonts directory is drawn by the picture, pixel for pixel as the native render program draws it', async () => {
     if (fontSource === null) {
       if (process.env.CI) throw new Error('no TrueType font was found to convert (install fonts-dejavu-core or fonts-liberation)');
