@@ -204,14 +204,16 @@ What the build found that the editor would have to live with (details in [spike/
 
 **Decision.** Add a `WasmRenderer` behind the `Renderer` interface and keep the render program, which stays the reference for the fidelity test (`compare.mjs` is that test) and the engine for `--watch` and the CLI. **Done** (see [Running the editor](#running-the-editor)): the editor runs the converter's own IR, sidecar and XML code in the page and draws with LVGL in WebAssembly, with the preview API as the fallback. The editor can then run from static files for viewing and rendering (the sidecar save still needs the preview API).
 
-**What the whole editor measured, once it was built** (Chromium, 30 edits of one attribute through the properties panel, from pressing Enter to the new picture and widget boxes showing; the editor waits 120 ms after the last edit before rendering, in both cases):
+**What the whole editor measured, once it was built** (Chromium, 30 edits of one attribute through the properties panel, from pressing Enter to the new picture and widget boxes showing; the editor waits 120 ms after the last edit before rendering, in both cases; production builds of the editor, two runs per engine):
 
 | Engine | Median | Range |
 |---|---|---|
-| Preview API, native render program | about 180 ms | 142 to 207 ms |
-| WebAssembly in the page | about 165 ms | 156 to 185 ms |
+| Preview API, native render program | 143 to 158 ms | 140 to 178 ms |
+| WebAssembly in the page | 143 ms (both runs) | 132 to 162 ms |
 
-So the WebAssembly engine is about 15 ms faster at the median, not an order of magnitude: the 2.5 ms render is a small part of what an edit costs, next to the 120 ms wait, the browser's own work and the picture decode. The reasons to prefer it are the ones in the comparison table (no native binary, no server process for rendering, static deployment), not speed. The in-page converter also adds about 132 KB to the editor's JavaScript (about 42 KB gzipped; 489 KB before, 622 KB after), and the `.wasm` is a separate 450 KB gzipped download that starts on first use.
+There is **no measurable difference** between the engines in the editor: the 2.5 ms render is a small part of what an edit costs, next to the 120 ms wait, the browser's own work and the picture decode, and the two engines land within run-to-run noise of each other. The reasons to prefer WebAssembly are the ones in the comparison table (no native binary, no server process for rendering, static deployment), not speed. The in-page converter also adds 138 KB to the editor's JavaScript (43 KB gzipped: 274 KB before, 412 KB after; 84 KB gzipped before, 128 KB after), and the `.wasm` is a separate 455 KB gzipped download that starts on first use.
+
+*A correction.* This section first said the WebAssembly engine was about 15 ms faster (165 ms against 180 ms) and gave the bundle sizes as 489 KB and 622 KB. Those numbers came from React *development* builds, which a shell that exports `NODE_ENV=development` makes `vite build` produce without saying so. The build now forces a production build, and `scripts/check-static.mjs` fails on a development bundle.
 
 **Custom fonts** (added after the spike). Neither engine could show one before: the render API's `fonts` option was for in-process callers only and the CLI never set it. Now `html2lvgl --preview-api --fonts <dir>` takes a directory of converted fonts (`<key>.bin`, the `fonts/` folder a `--font-map` conversion writes; the key is the name the page's XML uses, such as `liberation_sans_700_28`). The preview API's render program is given every font in it, read again on each render, so a font converted while the editor is open is used on the next render. `GET /fonts` lists them (key and size, never a server path) and `GET /fonts/<key>` serves one, so the in-page renderer can load the same fonts. The editor fetches them when it starts and whenever a page is opened, and stages them in the WebAssembly instance.
 
@@ -311,7 +313,7 @@ The honest fix is a layout dump from the engine. After the final frame, the rend
 | Preview API shape unverified | Lane C code was not available. Re-read `src/render-api.mjs` before starting the client. |
 | Fidelity versus the browser | The render may not match the original web page; the editor shows the LVGL result, which is what matters, but users may be surprised. |
 | Security | The server runs a native binary on generated XML. Keep it on loopback with a timeout. |
-| WebAssembly feasibility | Answered by the M5 spike and the `WasmRenderer` built on it: it works (XML runtime, PNG, size, pixel parity, the editor's whole browser test). Open: where the `.wasm` is hosted for a deployed editor. |
+| WebAssembly feasibility | Answered by the M5 spike and the `WasmRenderer` built on it: it works (XML runtime, PNG, size, pixel parity, the editor's whole browser test). Hosting it is answered too: the `.wasm` is part of the editor's build ([Hosting the editor as a static site](#hosting-the-editor-as-a-static-site)). |
 | Tailwind fit | Tailwind suits the panels. The canvas overlay is plain CSS. No conflict expected. |
 
 ### Build plan
@@ -340,8 +342,8 @@ Set `HTML2LVGL_PREVIEW_URL` if the preview API runs elsewhere. The editor opens 
 **Which engine draws the picture.** The toolbar shows it (`Renderer: WebAssembly` or `Renderer: render program`). By default the editor uses LVGL compiled to WebAssembly when the files are being served, and the preview API's render program when they are not; hover the badge to see why it fell back. `?engine=api` or `?engine=wasm` forces one (a forced `wasm` with no build shows a failure instead of falling back). The WebAssembly files are optional and are not in git: build them with Emscripten on the PATH (`source <emsdk>/emsdk_env.sh`), then
 
 ```bash
-cd editor && npm run build:wasm   # writes public/wasm/lvgl_preview.js and .wasm (clones LVGL v9.4.0 unless one is given: --lvgl-dir)
-npm run build                     # or npm run dev; the files are served from /wasm/
+cd editor && npm run build:wasm   # writes wasm/lvgl_preview.js and .wasm (clones LVGL v9.4.0 unless one is given: --lvgl-dir)
+npm run build                     # or npm run dev; the build includes both files, each with a content hash in its name
 ```
 
 In the page the converter's own code does the work the preview API does: it validates the IR and the sidecar, applies the sidecar (adds, moves, attribute changes) and emits the XML, the same modules `--from-ir` uses, so the picture is the one the generated XML gives. It reads no files; there is no file system in the module. The preview API is still used for saving and loading the sidecar. The browser test runs the whole suite on either engine (`E2E_ENGINE=wasm npm run e2e`). **Open IR file** loads one made with `html2lvgl page.html --export-ir ir.json`.
@@ -369,6 +371,28 @@ What is saved is version 2 of the sidecar: a `structure` list of operations appl
 Limits: only widgets with a name can be edited or moved (the sidecar addresses widgets by name; put `data-lv-name` on the element), nothing can be moved into or next to a widget whose parent has no name, only box-like widgets (the page, box, button) can hold children, renaming and changing a widget's type are not offered, and the add menu has plain widgets only: adding a recognized component (a Material UI card, say) needs a per-component builder, which is a separate piece of work. Dragging rows in the tree is tested in Chromium; whether Firefox starts a drag from a button inside a draggable row is untested, and the move buttons are the keyboard and fallback route. The browser does not keep the file chosen with Open IR file, so a reload returns to the example page: open the file again and its saved sidecar loads by name.
 
 Commands in `editor/`: `npm run typecheck`, `npm test` (Vitest: hit-testing, tree, IR file checks, API client, and a check that the generated types are current), `npm run generate:types` (after changing a schema), `npm run build`, and `npm run e2e` (a headless-Chromium smoke test of the built editor against a real preview API and render program). CI runs all of them.
+
+### Hosting the editor as a static site
+
+With the WebAssembly renderer the editor needs no server code: the page converts and draws everything itself. So the built `dist/` folder is a complete site you can put on any file host.
+
+```bash
+source <emsdk>/emsdk_env.sh        # Emscripten on the PATH, for the WebAssembly step
+cd editor && npm ci
+npm run build:static               # builds LVGL for WebAssembly, the editor, and checks the result: dist-static/
+```
+
+Upload `dist-static/` as it is. The CI job "LVGL on WebAssembly" also builds it on every change and keeps it as the `editor-static` artifact for two weeks, so a site can be tried or deployed without installing Emscripten.
+
+**What the build gives a host to serve.** One `index.html`, a JavaScript file, a stylesheet, a small glue chunk (3 KB gzipped) and the `.wasm` (455 KB gzipped). Every URL is relative, so the same folder works from the root of a host or from any sub-path (`https://example.com/tools/editor/`) with no rebuild. The `.wasm` and the glue are bundled with a content hash in their names (`lvgl_preview-BJzIF1-i.wasm`), so a redeploy is never served from a stale browser cache: give the hashed files in `assets/` a long cache time (`Cache-Control: public, max-age=31536000, immutable`) and `index.html` none (`no-cache`). The host should serve `.wasm` as `application/wasm`, which nearly all do; if one does not, the page still works, with a console warning, because the browser falls back to a slower way of compiling it.
+
+**What works without a preview API.** Opening an IR file (Open IR file, or the built-in example), the picture, selecting, editing attributes, drag and resize, add, move and delete, undo and redo. **What does not:** saving and loading the page's sidecar file, and custom fonts (both come from `html2lvgl --preview-api`; `--workspace` and `--fonts`). The toolbar says so (hover "Preview API: offline"), Save is off with the reason, and nothing is requested or reported as an error. Edits live in the page until it is closed, so a site with no preview API is for looking at and trying out a page, not yet for keeping edits. (The obvious next step is to let the page download the sidecar and open one, and to open font files; neither is built.)
+
+**Options.** `npm run build:static -- --out <dir>` chooses the folder. `--api-base <url>` builds the site for a preview API at that URL instead of none (the API must allow the site's origin: `html2lvgl --preview-api --allow-origin https://example.com`). For a build with `npm run build`, `VITE_PREVIEW_API=off` means no API and `VITE_API_BASE=<url>` is where it is (the default is `/api`, which the dev server and `vite preview` proxy).
+
+**Checking a build.** `npm run check:static` checks `dist/` without a browser (relative URLs, no absolute `/assets/` anywhere, a production bundle, one hashed `.wasm` that the JavaScript refers to). `npm run e2e:static` serves a build from a sub-path with a bare file server (no preview API, no proxy, `application/wasm` for `.wasm`, a 404 page for everything else) and drives it in Chromium; with `--no-api-requests` it also asserts that the page never asks for an API. CI runs both.
+
+**GitHub Pages**, as an example (not enabled in this repository; it publishes the site, so it is yours to turn on). In a workflow that runs `npm run build:static` in `editor/` after installing Emscripten (`git clone --depth 1 https://github.com/emscripten-core/emsdk && ./emsdk install 7.0.1 && ./emsdk activate 7.0.1`, then `source ./emsdk_env.sh`), upload `editor/dist-static` with `actions/upload-pages-artifact` and deploy it with `actions/deploy-pages`. Because the URLs are relative, the project-page path (`/<repository>/`) needs no setting.
 
 [Back to Top](#editor)
 

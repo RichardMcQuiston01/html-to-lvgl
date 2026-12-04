@@ -1,7 +1,11 @@
 import type { ApiFailure, ApiResult, FontInfo, IrDocument, RegistryExport, RenderResponse, SidecarOverrides, Size } from './types';
 
-/** Where the preview API is reached: the dev server proxies this to `html2lvgl --preview-api`. */
-export const DEFAULT_API_BASE = '/api';
+/**
+ * Where the preview API is reached. By default the dev server (and `vite preview`) proxy `/api` to
+ * `html2lvgl --preview-api`; set `VITE_API_BASE` when building to put it elsewhere, for example
+ * `/tools/editor/api` behind a reverse proxy under a sub-path.
+ */
+export const DEFAULT_API_BASE: string = (import.meta.env['VITE_API_BASE'] as string | undefined) ?? '/api';
 
 const UNREACHABLE_HINT = 'start it with: html2lvgl --preview-api (default port 8787), or set HTML2LVGL_PREVIEW_URL when starting the editor';
 
@@ -46,13 +50,17 @@ async function call(
   try {
     body = await response.json();
   } catch {
-    // A dev-server proxy with nothing behind it answers 500/502 with text.
-    const code = response.status >= 500 ? 'preview_api_unreachable' : 'invalid_response';
-    const message =
-      code === 'preview_api_unreachable'
-        ? `the preview API did not answer (HTTP ${response.status}); ${UNREACHABLE_HINT}`
-        : `the preview API answered ${response.status} with a body that is not JSON`;
-    return { ok: false, failure: { code, message, errors: [], status: response.status } };
+    // Every answer from a real preview API is JSON, so a page is not one: a dev-server proxy with nothing behind it
+    // (500 or 502), a static host's 404 page, or a single-page host's index.html served with 200 for any path.
+    return {
+      ok: false,
+      failure: {
+        code: 'preview_api_unreachable',
+        message: `nothing at ${baseUrl || '/'} answered like a preview API (HTTP ${response.status}, and not JSON); ${UNREACHABLE_HINT}`,
+        errors: [],
+        status: response.status,
+      },
+    };
   }
   if (!response.ok) return { ok: false, failure: failureFromBody(response.status, body) };
   return { ok: true, value: body };

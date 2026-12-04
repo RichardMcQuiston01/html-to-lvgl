@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
- * Build LVGL for WebAssembly and put it where the editor serves it
- * (editor/public/wasm/lvgl_preview.js and .wasm). Optional: without these files
- * the editor draws through the preview API's render program instead.
+ * Build LVGL for WebAssembly and put it where the editor's build picks it up
+ * (editor/wasm/lvgl_preview.js and .wasm). Optional: without these files the
+ * editor draws through the preview API's render program instead. With them,
+ * `vite build` bundles both files into dist/ with content hashes in their names.
  *
  *   node scripts/build-wasm.mjs [--lvgl-dir <LVGL v9.4.0 checkout>] [--out <dir>]
  *
@@ -61,7 +62,7 @@ mkdirSync(buildDir, { recursive: true });
 if (!run('emcmake', ['cmake', '-S', join(repoRoot, 'spike', 'wasm'), '-B', buildDir, `-DLVGL_DIR=${lvglDir}`, '-DCMAKE_BUILD_TYPE=Release'])) fail('cmake could not configure the build; the output above says why.');
 if (!run('cmake', ['--build', buildDir, '--target', 'lvgl_preview', '--parallel'])) fail('the build failed; see the compiler output above.');
 
-const outDir = option('--out') ?? join(editorRoot, 'public', 'wasm');
+const outDir = option('--out') ?? join(editorRoot, 'wasm');
 mkdirSync(outDir, { recursive: true });
 for (const file of ['lvgl_preview.js', 'lvgl_preview.wasm']) {
   const built = join(buildDir, file);

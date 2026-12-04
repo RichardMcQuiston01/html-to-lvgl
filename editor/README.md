@@ -10,7 +10,7 @@ cd editor && npm ci && npm run dev                    # terminal 2
 Optionally, draw with LVGL in WebAssembly in the page instead of through the preview API (needs Emscripten; see [Running the editor](../EDITOR.md#running-the-editor)):
 
 ```bash
-npm run build:wasm   # writes public/wasm/; then npm run dev or npm run build
+npm run build:wasm   # writes wasm/; then npm run dev or npm run build, which bundle it (with a content hash)
 ```
 
-`?engine=api` or `?engine=wasm` in the editor's URL forces one engine. To preview a page that uses custom fonts, start the preview API with `--fonts <dir>` (the directory of converted `<key>.bin` fonts); both engines then draw them. This directory is not part of the published npm package.
+`?engine=api` or `?engine=wasm` in the editor's URL forces one engine. To preview a page that uses custom fonts, start the preview API with `--fonts <dir>` (the directory of converted `<key>.bin` fonts); both engines then draw them. To host the editor as a static site, with no server at all (the page draws everything in the browser), run `npm run build:static` and upload `dist-static/`; see [Hosting the editor as a static site](../EDITOR.md#hosting-the-editor-as-a-static-site). This directory is not part of the published npm package.

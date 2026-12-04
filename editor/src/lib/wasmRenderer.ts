@@ -262,27 +262,53 @@ export async function canvasToPng(rgba: Uint8ClampedArray, size: Size): Promise<
   return dataUrl.slice(dataUrl.indexOf(',') + 1);
 }
 
-/** Where the WebAssembly files are served from, relative to the page (the editor's `public/wasm/`). */
-const WASM_SCRIPT = 'wasm/lvgl_preview.js';
+/**
+ * The WebAssembly build, when `npm run build:wasm` has put it in `editor/wasm/`. These globs are resolved by the
+ * bundler at build time: with the files present they become part of the build (the glue as its own chunk and the
+ * `.wasm` as an asset, both with a content hash in the name and a relative URL, so a redeploy is never served from
+ * a stale cache and the site works from any path); with no files they are empty and the editor falls back to the
+ * preview API. Nothing here depends on where the page is served from.
+ */
+const glueModules = import.meta.glob<{ default?: (options?: { locateFile?: (path: string) => string }) => Promise<LvglModule> }>('../../wasm/lvgl_preview.js');
+const wasmFiles = import.meta.glob<string>('../../wasm/lvgl_preview.wasm', { query: '?url', import: 'default' });
+
+const BUILD_HINT = 'build it with `npm run build:wasm` in editor/ (needs Emscripten), then rebuild or restart the editor';
 
 /**
- * Load the WebAssembly renderer from the files the editor serves. Rejects when
- * they are not there (the build step is optional) or the browser cannot run them.
+ * Load the WebAssembly renderer. Rejects when the build was not included (the build step is optional) or the
+ * browser cannot run it.
  */
-export async function loadWasmRenderer(baseHref: string = document.baseURI): Promise<Renderer> {
+export function loadWasmRenderer(): Promise<Renderer> {
+  // One load however many times this is asked (React's development StrictMode runs an effect twice): the module is
+  // a 450 KB download and the renderer owns an engine, so a second copy would be pure waste.
+  loading ??= loadWasmRendererOnce().catch((err: unknown) => {
+    loading = null; // a failure is not remembered: the next call tries again
+    throw err;
+  });
+  return loading;
+}
+
+let loading: Promise<Renderer> | null = null;
+
+async function loadWasmRendererOnce(): Promise<Renderer> {
   if (typeof WebAssembly !== 'object') throw new Error('this browser has no WebAssembly support');
-  const scriptUrl = new URL(WASM_SCRIPT, baseHref).href;
-  const BUILD_HINT = 'build it with `npm run build:wasm` in editor/ (needs Emscripten), then rebuild or restart the editor';
+  const glueLoader = Object.values(glueModules)[0];
+  const wasmLoader = Object.values(wasmFiles)[0];
+  if (glueLoader === undefined || wasmLoader === undefined) {
+    throw new Error(`this build of the editor does not include the WebAssembly renderer; ${BUILD_HINT}`);
+  }
   const loadEngine = async (): Promise<WasmEngine> => {
-    let imported: { default?: () => Promise<LvglModule> };
+    let create: ((options?: { locateFile?: (path: string) => string }) => Promise<LvglModule>) | undefined;
+    let wasmUrl: string;
     try {
-      // A computed URL: the file is served as-is from public/, not bundled, so the bundler must not look at it.
-      imported = (await import(/* @vite-ignore */ scriptUrl)) as { default?: () => Promise<LvglModule> };
+      create = (await glueLoader()).default;
+      wasmUrl = await wasmLoader();
     } catch (err) {
-      throw new Error(`${scriptUrl} could not be loaded (${err instanceof Error ? err.message : String(err)}); ${BUILD_HINT}`);
+      throw new Error(`the WebAssembly renderer could not be loaded (${err instanceof Error ? err.message : String(err)})`);
     }
-    if (typeof imported.default !== 'function') throw new Error(`${scriptUrl} is not the LVGL module; ${BUILD_HINT}`);
-    return createLvglEngine(await imported.default());
+    if (typeof create !== 'function') throw new Error(`the WebAssembly glue is not the LVGL module; ${BUILD_HINT}`);
+    // The glue looks for `lvgl_preview.wasm` next to itself; point it at the hashed asset instead.
+    return createLvglEngine(await create({ locateFile: (path) => (path.endsWith('.wasm') ? wasmUrl : path) }));
   };
   // Load once now, to learn whether it works at all; the renderer uses this instance first and loads a fresh one only after a failure.
   let preloaded: WasmEngine | null = await loadEngine();

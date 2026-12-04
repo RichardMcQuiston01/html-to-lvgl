@@ -148,3 +148,35 @@ describe('fetchFontBytes', () => {
     if (!result.ok) expect(result.failure.status).toBe(502);
   });
 });
+
+describe('a host with no preview API behind /api', () => {
+  const notFoundPage = '<h1>404 Not Found</h1>';
+  const indexPage = '<!doctype html><html><body><div id="root"></div></body></html>';
+
+  it('treats a static host\'s 404 page as no preview API, for every call', async () => {
+    const fetchFn = fakeFetch(404, notFoundPage);
+    for (const result of [await checkHealth({ fetchFn }), await fetchSidecar('page', { fetchFn }), await fetchFonts({ fetchFn }), await renderIr(ir, undefined, { fetchFn })]) {
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.failure.code).toBe('preview_api_unreachable');
+        expect(result.failure.status).toBe(404);
+        expect(result.failure.message).toContain('answered like a preview API');
+        expect(result.failure.message).toMatch(/html2lvgl --preview-api/);
+      }
+    }
+  });
+
+  it('treats index.html served with 200 for any path (a single-page host) as no preview API, not as a broken response', async () => {
+    const result = await checkHealth({ fetchFn: fakeFetch(200, indexPage) });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.failure.code).toBe('preview_api_unreachable');
+      expect(result.failure.status).toBe(200);
+    }
+  });
+
+  it('still reports a real API\'s JSON error as that error', async () => {
+    const result = await fetchSidecar('page', { fetchFn: fakeFetch(501, { ok: false, code: 'workspace_not_configured', message: 'saving needs a workspace directory' }) });
+    expect(result.ok === false && result.failure.code).toBe('workspace_not_configured');
+  });
+});
