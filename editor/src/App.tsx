@@ -12,6 +12,9 @@ import { canRedo, canUndo, createHistory, pushHistory, redoHistory, undoHistory,
 import { designSize, parseIrText } from './lib/irFile';
 import { chooseRenderer, createApiRenderer, readEnginePreference, type Renderer } from './lib/renderer';
 import { fontSignature, loadWasmRenderer } from './lib/wasmRenderer';
+import { downloadText } from './lib/download';
+import { fontsUsed, mergeFonts, missingFonts, readFontFiles } from './lib/fontFiles';
+import { parseSidecarText, sidecarFileName, sidecarToText } from './lib/sidecarFile';
 import { ancestorIds, flattenTree, idsByName, ROOT_ID, visibleRows, type TreeRow } from './lib/irTree';
 import {
   addedNames, addOperations, allNames, effectiveView, insertionPoint, movedNames, planDrop, planStep, positionOf, withAddedWidgets, withOperation, withoutAddedWidget,
@@ -70,6 +73,13 @@ export function App() {
   const [fontsFailure, setFontsFailure] = useState<ApiFailure | null>(null);
   /** What the renderer was last given, so an unchanged set of fonts does not cause another render. */
   const givenFonts = useRef<string>('');
+  /** The converted fonts the preview API holds, and the ones opened in this page (the latter win a name both have). */
+  const [apiFonts, setApiFonts] = useState<FontData[]>([]);
+  const [localFonts, setLocalFonts] = useState<FontData[]>([]);
+  /** Font files that were chosen and could not be used, with why. */
+  const [fontFilesFailure, setFontFilesFailure] = useState<ApiFailure | null>(null);
+  /** The sidecar was just downloaded (no workspace to save it in); true until the next edit. */
+  const [downloaded, setDownloaded] = useState<boolean>(false);
   /** The selected widget. A named widget is followed by name, so it stays selected when a move changes its place in the tree. */
   const [selection, setSelection] = useState<{ id: string; name: string | null } | null>(null);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
@@ -120,6 +130,25 @@ export function App() {
     };
   }, []);
 
+  // The fonts the renderer is given. Given before the render effect below runs, in the same pass, so a render
+  // always sees them; redrawn only when a font was added, changed or removed (compared by content, not size).
+  const fonts = useMemo(() => mergeFonts(apiFonts, localFonts), [apiFonts, localFonts]);
+  useEffect(() => {
+    if (renderer === null || renderer.setFonts === undefined) return;
+    renderer.setFonts(fonts);
+    const signature = fonts.map((font) => `${font.key}=${fontSignature(font.data)}`).join('|');
+    if (signature !== givenFonts.current) {
+      givenFonts.current = signature;
+      setFontsVersion((version) => version + 1);
+    }
+  }, [renderer, fonts]);
+
+  // Fonts the page names that nothing has loaded: LVGL draws those in its default font, so say which to open.
+  const missing = useMemo(
+    () => (renderer?.engine === 'wasm' && rendererUsable ? missingFonts(fontsUsed(viewTree, sidecar), fonts.map((font) => font.key)) : []),
+    [renderer, rendererUsable, viewTree, sidecar, fonts],
+  );
+
   // Render whenever the IR or the edits change. A newer request cancels the one in flight.
   useEffect(() => {
     if (renderer === null) return undefined;
@@ -168,13 +197,7 @@ export function App() {
         loaded.push({ key: info.key, data: bytes.value });
       }
       setFontsFailure(null);
-      renderer.setFonts?.(loaded);
-      // Redraw only when a font was added, changed or removed (by content, not size).
-      const signature = loaded.map((font) => `${font.key}=${fontSignature(font.data)}`).join('|');
-      if (signature !== givenFonts.current) {
-        givenFonts.current = signature;
-        setFontsVersion((version) => version + 1);
-      }
+      setApiFonts(loaded);
     })();
     return () => controller.abort();
   }, [renderer, ir, openCount, apiProbe]);
@@ -350,8 +373,53 @@ export function App() {
   }, []);
   const revert = useCallback(() => edit(() => savedSidecar), [edit, savedSidecar]);
 
+  /** Open a sidecar file: its edits replace the current ones, as one step that Undo takes back. */
+  const onOpenSidecar = useCallback(async (file: File) => {
+    const parsed = parseSidecarText(await file.text(), file.name);
+    if (!parsed.ok) {
+      setLoadFailure({ code: 'invalid_sidecar', message: parsed.message, errors: parsed.errors, status: 0 });
+      return;
+    }
+    setLoadFailure(null);
+    setHistory((current) => pushHistory(current, parsed.sidecar, sidecarsEqual));
+    setSavedSidecar(parsed.sidecar);
+    setDownloaded(false);
+  }, []);
+
+  /** Open converted fonts (`<key>.bin`). Files that cannot be fonts are listed with why and the rest are used. */
+  const onOpenFonts = useCallback(async (files: File[]) => {
+    const result = await readFontFiles(files);
+    setLocalFonts((current) => mergeFonts(current, result.fonts));
+    setFontFilesFailure(
+      result.skipped.length === 0
+        ? null
+        : {
+            code: 'font_files_skipped',
+            message: `${result.skipped.length} font file${result.skipped.length === 1 ? ' was' : 's were'} not loaded`,
+            errors: result.skipped.map((item) => `${item.name}: ${item.reason}`),
+            status: 0,
+          },
+    );
+  }, []);
+
+  const onClearFonts = useCallback(() => {
+    setLocalFonts([]);
+    setFontFilesFailure(null);
+  }, []);
+
+  // With no workspace there is no file to save to, so the edits go to the person as a download (Ctrl+S does it too).
+  const downloadSidecar = useCallback(() => {
+    downloadText(sidecarFileName(ir.name), sidecarToText(sidecar));
+    setSavedSidecar(sidecar);
+    setDownloaded(true);
+  }, [ir.name, sidecar]);
+
   const save = useCallback(async () => {
-    if (workspace === 'off' || !dirty) return;
+    if (workspace === 'off') {
+      if (countEdits(sidecar) > 0) downloadSidecar();
+      return;
+    }
+    if (!dirty) return;
     setSaving('saving');
     setSaveFailure(null);
     const toSave = sidecar;
@@ -365,7 +433,7 @@ export function App() {
     setSaving('idle');
     if (result.failure.code === 'workspace_not_configured') setWorkspace('off');
     else setSaveFailure(result.failure);
-  }, [workspace, dirty, sidecar, ir.name]);
+  }, [workspace, dirty, sidecar, ir.name, downloadSidecar]);
 
   const response = render.status === 'ready' ? render.response : render.status === 'loading' ? render.previous : null;
   const selectedBox = response?.boxes?.find((box) => box.name === selectedName) ?? null;
@@ -448,6 +516,7 @@ export function App() {
       setHistory(createHistory(emptySidecar()));
       setSavedSidecar(emptySidecar());
       setSaving('idle');
+      setDownloaded(false);
       setLoadFailure(null);
       setSaveFailure(null);
     },
@@ -488,7 +557,14 @@ export function App() {
   }, []);
 
   // Skipped structure operations, found here as soon as the sidecar changes and again by the converter in the render: shown once.
-  const diagnostics = [...structure.problems.map((message) => ({ level: 'warning' as const, message })), ...(response?.diagnostics ?? [])].filter(
+  const missingFontsWarning =
+    missing.length === 0
+      ? []
+      : [{
+          level: 'warning' as const,
+          message: `This page uses ${missing.length === 1 ? 'a font' : 'fonts'} that ${missing.length === 1 ? 'is' : 'are'} not loaded, so LVGL draws ${missing.length === 1 ? 'it' : 'them'} in its default font: ${missing.join(', ')}. Open ${missing.length === 1 ? 'its .bin file' : 'their .bin files'} with "Open fonts…"${apiProbe === 'present' ? ", or put them in the preview API's --fonts directory" : ''}.`,
+        }];
+  const diagnostics = [...structure.problems.map((message) => ({ level: 'warning' as const, message })), ...missingFontsWarning, ...(response?.diagnostics ?? [])].filter(
     (item, position, all) => all.findIndex((other) => other.level === item.level && other.message === item.message) === position,
   );
   const failures: LabelledFailure[] = [
@@ -496,7 +572,17 @@ export function App() {
     ...(loadFailure !== null ? [{ kind: 'load' as const, failure: loadFailure }] : []),
     ...(saveFailure !== null ? [{ kind: 'save' as const, failure: saveFailure }] : []),
     ...(fontsFailure !== null ? [{ kind: 'fonts' as const, failure: fontsFailure }] : []),
+    ...(fontFilesFailure !== null ? [{ kind: 'fonts' as const, failure: fontFilesFailure }] : []),
   ];
+  // Fonts opened in the page are drawn by the WebAssembly renderer; the preview API's render program reads its own directory.
+  const fontsDisabledReason: string | null =
+    renderer === null
+      ? 'The renderer is still loading'
+      : renderer.setFonts === undefined
+        ? "This editor is drawing with the preview API's render program, which reads fonts from its --fonts directory; fonts opened here are for the WebAssembly renderer"
+        : !rendererUsable
+          ? 'The WebAssembly renderer could not be loaded'
+          : null;
   const saveState: SaveState = workspace === 'off' ? 'off' : saving === 'saving' ? 'saving' : saving === 'saved' ? 'saved' : 'idle';
 
   return (
@@ -516,6 +602,12 @@ export function App() {
         onUndo={undo}
         onRedo={redo}
         onSave={() => void save()}
+        downloaded={downloaded && !dirty}
+        onOpenSidecar={(file) => void onOpenSidecar(file)}
+        fontKeys={localFonts.map((font) => font.key)}
+        fontsDisabledReason={fontsDisabledReason}
+        onOpenFonts={(files) => void onOpenFonts(files)}
+        onClearFonts={onClearFonts}
         onRevert={revert}
         onOpenFile={(file) => void onOpenFile(file)}
         onLoadExample={() => openIr(EXAMPLE_IR, EXAMPLE_FILE_NAME)}

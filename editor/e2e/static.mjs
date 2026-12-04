@@ -16,9 +16,10 @@
  *
  * E2E_CHROMIUM=<path> uses that browser binary instead of Playwright's own.
  */
+import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, extname, join, resolve } from 'node:path';
 import { argv } from 'node:process';
@@ -38,6 +39,14 @@ function option(flag) {
 const dist = resolve(option('--dist') ?? join(editorRoot, 'dist'));
 const prefix = `/${(option('--prefix') ?? '/tools/editor/').replace(/^\/+|\/+$/g, '')}/`;
 const noApiRequests = argv.includes('--no-api-requests');
+
+// A converted custom font for the Open fonts test: lv_font_conv on the first TrueType file found.
+const FONT_KEY = 'static_font_28';
+const fontSource = [
+  '/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf',
+  '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
+  '/usr/share/fonts/TTF/DejaVuSans-Bold.ttf',
+].find((candidate) => existsSync(candidate)) ?? null;
 
 if (!existsSync(join(dist, 'index.html'))) {
   console.error(`static e2e: ${join(dist, 'index.html')} does not exist; run \`npm run build\` first`);
@@ -67,6 +76,7 @@ await new Promise((done) => server.listen(0, '127.0.0.1', done));
 const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
 const pageUrl = `http://127.0.0.1:${port}${prefix}`;
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let failed = false;
 const step = async (label, fn) => {
   try {
@@ -114,8 +124,11 @@ try {
     for (const kind of ['render', 'load', 'save', 'fonts']) {
       assert.equal(await page.getByTestId(`${kind}-failure`).count(), 0, `a ${kind} failure is shown`);
     }
-    assert.equal(await page.getByTestId('save').isDisabled(), true);
-    assert.match((await page.getByTestId('save').getAttribute('title')) ?? '', /Saving is off/);
+    // With nowhere to save, Save is replaced by a download of the same file, and a way to open one.
+    assert.equal(await page.getByTestId('save').count(), 0, 'Save is shown although there is nowhere to save');
+    assert.equal(await page.getByTestId('download-sidecar').isDisabled(), true, 'nothing to download yet');
+    assert.equal(await page.getByTestId('download-sidecar').getAttribute('title'), 'No edits to download');
+    assert.equal(await page.getByTestId('open-sidecar').isEnabled(), true);
     assert.match((await page.getByTestId('api-state').getAttribute('title')) ?? '', /No preview API is answering/);
   });
 
@@ -132,6 +145,79 @@ try {
     await input.press('Enter');
     await page.waitForFunction(() => /×90$/.test(document.querySelector('[data-testid=properties-box]')?.textContent ?? ''), null, { timeout: 15000 });
     assert.equal(await page.getByTestId('edit-count').innerText(), '1 edit · unsaved');
+  });
+
+  /** A fingerprint of the picture's pixels, to tell two pictures apart without a reference image. */
+  const pictureHash = () =>
+    page.evaluate(async () => {
+      const img = document.querySelector('[data-testid=canvas] img');
+      if (!(img instanceof HTMLImageElement) || img.naturalWidth === 0) return null;
+      const surface = document.createElement('canvas');
+      surface.width = img.naturalWidth;
+      surface.height = img.naturalHeight;
+      const context = surface.getContext('2d');
+      if (context === null) return null;
+      context.drawImage(img, 0, 0);
+      let hash = 0x811c9dc5;
+      for (const byte of context.getImageData(0, 0, surface.width, surface.height).data) hash = Math.imul(hash ^ byte, 0x01000193) >>> 0;
+      return hash;
+    });
+  const heightShows = (value) =>
+    page.waitForFunction((expected) => new RegExp(`×${expected}$`).test(document.querySelector('[data-testid=properties-box]')?.textContent ?? ''), value, { timeout: 15000 });
+
+  let downloadedSidecar = null;
+  await step('the edits download as a sidecar file the converter accepts, and the editor says so', async () => {
+    assert.equal(await page.getByTestId('download-sidecar').isEnabled(), true);
+    const [download] = await Promise.all([page.waitForEvent('download'), page.getByTestId('download-sidecar').click()]);
+    assert.equal(download.suggestedFilename(), 'dashboard.lvgl.json', 'the file is named for the page, as the converter looks for it');
+    downloadedSidecar = join(siteRoot, 'downloaded.lvgl.json');
+    await download.saveAs(downloadedSidecar);
+    const sidecar = JSON.parse(readFileSync(downloadedSidecar, 'utf8'));
+    assert.deepEqual(sidecar, { version: 1, nodes: { card: { attrs: { height: 90 } } } });
+    assert.equal(await page.getByTestId('download-status').innerText(), 'Downloaded');
+    assert.equal(await page.getByTestId('edit-count').innerText(), '1 edit', 'downloaded edits are no longer unsaved');
+    // The converter, from the same IR, applies it: the card is 90 pixels high in the XML (64 without it).
+    const irPath = join(repoRoot, 'tests', 'golden-editor', 'ir_dashboard.json');
+    const converted = (extra) => {
+      const out = join(siteRoot, `xml-${extra.length}`);
+      const run = spawnSync(process.execPath, [join(repoRoot, 'src', 'cli.mjs'), '--from-ir', irPath, '-o', out, '--format', 'xml', ...extra], { encoding: 'utf8' });
+      assert.equal(run.status, 0, run.stderr);
+      return readFileSync(join(out, 'dashboard.xml'), 'utf8');
+    };
+    const withSidecar = converted(['--overrides', downloadedSidecar]);
+    assert.match(withSidecar, /name="card"[^>]*height="90"/);
+    assert.doesNotMatch(converted([]), /name="card"[^>]*height="90"/);
+  });
+
+  await step('a downloaded sidecar opens again: its edits come back, and Undo takes them away', async () => {
+    assert.ok(downloadedSidecar, 'the download step did not produce a file');
+    await page.getByTestId('undo').click();
+    await heightShows('64');
+    await page.getByTestId('sidecar-input').setInputFiles(downloadedSidecar);
+    await heightShows('90');
+    assert.equal(await page.getByTestId('edit-count').innerText(), '1 edit', 'an opened sidecar is the saved state, so nothing is unsaved');
+    await page.getByTestId('undo').click();
+    await heightShows('64');
+    await page.getByTestId('redo').click();
+    await heightShows('90');
+  });
+
+  await step('a file that is not a sidecar is refused with the reasons, and the edits stay', async () => {
+    const notJson = join(siteRoot, 'broken.lvgl.json');
+    writeFileSync(notJson, '{ nope');
+    await page.getByTestId('sidecar-input').setInputFiles(notJson);
+    await page.getByTestId('load-failure').waitFor({ timeout: 5000 });
+    assert.match(await page.getByTestId('load-failure').innerText(), /broken\.lvgl\.json is not valid JSON/);
+    const notSidecar = join(siteRoot, 'wrong.lvgl.json');
+    writeFileSync(notSidecar, JSON.stringify({ version: 9, nodes: { card: { attrs: { 'bad key': 1 } } } }));
+    await page.getByTestId('sidecar-input').setInputFiles(notSidecar);
+    await page.getByText('wrong.lvgl.json is not a valid sidecar').waitFor({ timeout: 5000 });
+    assert.ok((await page.getByTestId('load-failure').innerText()).split('\n').length >= 2, 'the problems are listed');
+    await heightShows('90'); // the refused files changed nothing
+    assert.equal(await page.getByTestId('edit-count').innerText(), '1 edit');
+    // A good file clears the message.
+    await page.getByTestId('sidecar-input').setInputFiles(downloadedSidecar);
+    await page.waitForFunction(() => document.querySelector('[data-testid=load-failure]') === null, null, { timeout: 5000 });
   });
 
   await step('an IR file opens and is drawn: its own background colour shows in the picture', async () => {
@@ -157,6 +243,72 @@ try {
       const [red, green, blue] = context.getImageData(1, img.naturalHeight - 2, 1, 1).data;
       return red === 0x12 && green === 0x34 && blue === 0x56;
     }, null, { timeout: 15000, polling: 200 });
+  });
+
+  await step('fonts opened in the page are drawn: the page says which it is missing, then draws them', async () => {
+    if (fontSource === null) {
+      if (process.env.CI) throw new Error('no TrueType font was found to convert (install fonts-dejavu-core or fonts-liberation)');
+      console.log('     (skipped: no TrueType font found to convert)');
+      return;
+    }
+    const fontsDir = join(siteRoot, 'fonts');
+    mkdirSync(fontsDir, { recursive: true });
+    const converted = spawnSync(join(repoRoot, 'node_modules', '.bin', 'lv_font_conv'), ['--font', fontSource, '--size', '28', '--bpp', '4', '--range', '0x20-0x7F', '--format', 'bin', '--no-compress', '-o', join(fontsDir, `${FONT_KEY}.bin`)], { encoding: 'utf8' });
+    assert.equal(converted.status, 0, `lv_font_conv could not convert ${fontSource}: ${converted.stderr}`);
+    const junk = join(fontsDir, 'junk_12.bin');
+    writeFileSync(junk, 'this is not an LVGL font');
+
+    const irFile = join(siteRoot, 'fontpage.json');
+    writeFileSync(irFile, JSON.stringify({
+      format: 'html2lvgl-ir', irVersion: 1, name: 'fontpage', screenMode: false, subjects: [], assets: [], timelines: [],
+      view: {
+        tag: 'view',
+        attrs: { name: 'fontpage', width: 320, height: 120, style_bg_color: '0xffffff', style_border_width: 0, style_pad_all: 0, scrollable: 'false' },
+        children: [{ tag: 'lv_label', attrs: { name: 'headline', x: 10, y: 10, text: 'Wag 123 gjpq', style_text_font: FONT_KEY, style_text_color: '0x000000' }, children: [] }],
+      },
+    }));
+    page.once('dialog', (dialog) => void dialog.accept()); // the page being replaced has an unsaved edit
+    await page.getByTestId('file-input').setInputFiles(irFile);
+    await page.getByTestId('tree-row-headline').waitFor({ timeout: 15000 });
+
+    // Before: the page names a font nothing has loaded, and the editor says which.
+    await page.getByText(`${FONT_KEY}`).first().waitFor({ timeout: 5000 });
+    assert.match(await page.getByTestId('diagnostics').innerText(), new RegExp(`not loaded[^\\n]*${FONT_KEY}`));
+    // The tree appears before the new page's picture does; wait for the 320x120 one, not the previous page's.
+    await page.waitForFunction(() => {
+      const img = document.querySelector('[data-testid=canvas] img');
+      return img instanceof HTMLImageElement && img.naturalWidth === 320 && img.naturalHeight === 120;
+    }, null, { timeout: 15000 });
+    const withoutFont = await pictureHash();
+    assert.notEqual(withoutFont, null, 'no picture');
+
+    // Open the real font together with a file that is not one: the font is used, the other is reported.
+    await page.getByTestId('font-input').setInputFiles([join(fontsDir, `${FONT_KEY}.bin`), junk]);
+    await page.getByTestId('fonts-count').waitFor({ timeout: 5000 });
+    assert.match(await page.getByTestId('fonts-count').innerText(), /Fonts: 1/);
+    assert.equal(await page.getByTestId('fonts-count').getAttribute('title'), FONT_KEY);
+    await page.getByTestId('fonts-failure').waitFor({ timeout: 5000 });
+    assert.match(await page.getByTestId('fonts-failure').innerText(), /junk_12\.bin: not an LVGL binary font/);
+
+    // After: the warning is gone and the picture is drawn in the font.
+    await page.waitForFunction((key) => !/not loaded/.test(document.querySelector('[data-testid=diagnostics]')?.textContent ?? '') || !(document.querySelector('[data-testid=diagnostics]')?.textContent ?? '').includes(key), FONT_KEY, { timeout: 10000 });
+    let withFont = withoutFont;
+    for (let attempt = 0; attempt < 50 && withFont === withoutFont; attempt += 1) {
+      await sleep(200);
+      withFont = await pictureHash();
+    }
+    assert.notEqual(withFont, withoutFont, 'the picture did not change when the font was opened');
+
+    // Clearing the fonts takes the page back to the missing-font picture and the warning.
+    await page.getByTestId('clear-fonts').click();
+    await page.getByTestId('fonts-count').waitFor({ state: 'detached', timeout: 5000 });
+    let after = withFont;
+    for (let attempt = 0; attempt < 50 && after === withFont; attempt += 1) {
+      await sleep(200);
+      after = await pictureHash();
+    }
+    assert.equal(after, withoutFont, 'clearing the fonts did not restore the default-font picture');
+    assert.match(await page.getByTestId('diagnostics').innerText(), new RegExp(`not loaded[^\\n]*${FONT_KEY}`));
   });
 
   await step('the page raised no errors', async () => {
