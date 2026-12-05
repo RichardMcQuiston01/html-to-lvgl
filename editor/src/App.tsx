@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AddWidgetBar } from './components/AddWidgetBar';
+import { ComponentBar } from './components/ComponentBar';
 import { CanvasView, type CanvasEditing } from './components/CanvasView';
 import { DiagnosticsPanel, type LabelledFailure } from './components/DiagnosticsPanel';
 import { PropertiesPanel } from './components/PropertiesPanel';
@@ -8,6 +9,7 @@ import { Toolbar, type ApiState, type SaveState } from './components/Toolbar';
 import { TreePanel } from './components/TreePanel';
 import { EXAMPLE_FILE_NAME, EXAMPLE_IR } from './example';
 import { checkHealth, fetchFontBytes, fetchFonts, fetchSidecar, saveSidecar } from './lib/api';
+import { builderFor, componentOperations, type Props } from '../../src/component-builders.mjs';
 import { isFlex, layoutInfo, planDrag } from './lib/geometry';
 import { canRedo, canUndo, createHistory, pushHistory, redoHistory, undoHistory, type History } from './lib/history';
 import { designSize, parseIrText } from './lib/irFile';
@@ -479,6 +481,22 @@ export function App() {
     [viewTree, selectedName, edit],
   );
 
+  /** Add a component (several widgets) where a widget would go. Returns why it could not be added, or null. */
+  const addComponent = useCallback(
+    (componentName: string, props: Props): string | null => {
+      const builder = builderFor(componentName);
+      if (builder === null) return `There is no builder for ${componentName}.`;
+      const point = insertionPoint(viewTree, selectedName);
+      if (point === null) return 'There is nowhere to add a component here: its parent has no name.';
+      const operations = componentOperations(builder, props, point.parent, point.index, allNames(viewTree), isFlex(point.parentNode));
+      setHint(null);
+      edit((current) => withAddedWidgets(current, operations));
+      setSelection({ id: '', name: operations[0]!.name });
+      return null;
+    },
+    [viewTree, selectedName, edit],
+  );
+
   const onResetAttr = useCallback((nodeName: string, key: string) => edit((current) => withoutAttr(current, nodeName, key)), [edit]);
   /** Remove a widget: one added in the editor is taken back; an original one is marked removed in the sidecar. */
   const onRemoveNode = useCallback(
@@ -755,6 +773,7 @@ export function App() {
       <main className="grid min-h-0 flex-1 grid-cols-[18rem_1fr_22rem]">
         <aside className="flex min-h-0 flex-col border-r border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
           <AddWidgetBar placement={placement} onAdd={addWidget} />
+          <ComponentBar placement={placement} onAdd={addComponent} />
           <div className="min-h-0 flex-1">
             <TreePanel
               rows={shownRows}

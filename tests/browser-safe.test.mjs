@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** The entry points the editor imports. */
-const ENTRY_POINTS = ['src/ir-core.mjs', 'src/overrides-core.mjs', 'src/overrides-structure.mjs'];
+const ENTRY_POINTS = ['src/ir-core.mjs', 'src/overrides-core.mjs', 'src/overrides-structure.mjs', 'src/component-builders.mjs'];
 
 /** `import x from 'y'`, `import 'y'`, `export * from 'y'`, `export { x } from 'y'` at the start of a statement. */
 const IMPORT = /^(?:import\s+(?:[^;'"]*?\sfrom\s*)?|export\s+[^;'"]*?\sfrom\s*)['"]([^'"]+)['"]/gm;

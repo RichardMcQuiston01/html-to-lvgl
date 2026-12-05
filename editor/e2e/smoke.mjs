@@ -887,6 +887,74 @@ try {
     assert.equal(outcome.sameAsPlain, false);
   });
 
+  await step('a component from the palette adds its widgets with the props set, shows in the picture, and taking it back removes every part', async () => {
+    // The page open now is the one-label font page (or, with no font to convert, the page from the steps before; either way nothing is selected).
+    await page.getByTestId('component-bar').locator('summary').click();
+    const shownPixels = () => page.evaluate(async () => {
+      const shown = document.querySelector('[data-testid=canvas] img');
+      if (shown === null) return null;
+      const image = new Image();
+      image.src = shown.currentSrc || shown.src;
+      await image.decode();
+      const surface = document.createElement('canvas');
+      surface.width = image.naturalWidth;
+      surface.height = image.naturalHeight;
+      const context = surface.getContext('2d');
+      context.drawImage(image, 0, 0);
+      let hash = 5381;
+      for (const value of context.getImageData(0, 0, surface.width, surface.height).data) hash = ((hash * 33) ^ value) >>> 0;
+      return hash;
+    });
+    const settled = async (accept) => {
+      let last = null;
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        last = await shownPixels();
+        if (last !== null && accept(last)) return last;
+        await sleep(200);
+      }
+      throw new Error(`the picture never reached the expected state (last hash ${last})`);
+    };
+    const before = await settled(() => true);
+
+    await page.getByTestId('component-kind').selectOption('alert');
+    await page.getByTestId('component-prop-alert-severity').selectOption('error');
+    await page.getByTestId('component-prop-alert-variant').selectOption('filled');
+    await page.getByTestId('component-prop-alert-message').fill('Pump offline');
+    assert.equal(await page.getByTestId('component-placement').innerText(), 'at the end of the page');
+    await page.getByTestId('add-component').click();
+    await page.getByTestId('added-alert').waitFor({ timeout: 2000 });
+    await page.getByTestId('added-alert_message').waitFor({ timeout: 2000 });
+    assert.equal(await page.getByTestId('properties-title').innerText(), 'alert', 'the new component is selected');
+    assert.equal(await page.getByTestId('attr-style_bg_color').inputValue(), '0xd32f2f', 'the filled error alert uses the strong error color');
+    await page.getByTestId('tree-row-alert_message').click();
+    assert.equal(await page.getByTestId('attr-text').inputValue(), 'Pump offline');
+    const withAlert = await settled((hash) => hash !== before);
+
+    // Two of the same kind get their own names; a wrong value is refused in words and adds nothing.
+    await page.getByTestId('component-kind').selectOption('progress');
+    await page.getByTestId('component-prop-progress-min').fill('50');
+    await page.getByTestId('component-prop-progress-max').fill('50');
+    await page.getByTestId('add-component').click();
+    assert.match(await page.getByTestId('component-problem').innerText(), /progress\.max must be more than min \(50\)/);
+    assert.equal(await page.getByTestId('tree-row-progress').count(), 0);
+    await page.getByTestId('component-prop-progress-min').fill('0');
+    await page.getByTestId('component-prop-progress-max').fill('200');
+    await page.getByTestId('component-prop-progress-value').fill('50');
+    await page.getByTestId('add-component').click();
+    await page.getByTestId('added-progress').waitFor({ timeout: 2000 });
+    assert.equal(await page.getByTestId('attr-max_value').inputValue(), '200');
+    await settled((hash) => hash !== withAlert);
+
+    // Taking each back removes the root and every part inside it, and the picture is the one it was.
+    await page.getByTestId('remove-node').click();
+    assert.equal(await page.getByTestId('tree-row-progress').count(), 0);
+    await page.getByTestId('tree-row-alert').click();
+    await page.getByTestId('remove-node').click();
+    assert.equal(await page.getByTestId('tree-row-alert').count(), 0);
+    assert.equal(await page.getByTestId('tree-row-alert_message').count(), 0, 'the message inside the alert goes with it');
+    await settled((hash) => hash === before);
+  });
+
   // The invalid-IR step provokes a 422 on purpose, and the browser logs every failed request.
   const unexpected = errors.filter((message) => !/status of 422/.test(message));
   assert.deepEqual(unexpected, [], `the page logged errors: ${unexpected.join(' | ')}`);
