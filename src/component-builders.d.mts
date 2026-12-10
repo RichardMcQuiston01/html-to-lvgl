@@ -12,6 +12,11 @@ export interface BuilderProp {
   label: string;
   /** True for a prop the registry does not have (text the component's children carry). */
   content?: boolean;
+  /** True when the registry's default means "not given"; the builder starts with a useful value instead. */
+  unset?: boolean;
+  min?: number;
+  max?: number;
+  integer?: boolean;
 }
 
 export interface WidgetSpec {
@@ -26,6 +31,8 @@ export interface ComponentBuilder {
   label: string;
   description: string;
   props: BuilderProp[];
+  /** Registry props the builder does not offer, each with the reason. */
+  leaves?: Record<string, string>;
   build(props: Props): WidgetSpec;
 }
 
