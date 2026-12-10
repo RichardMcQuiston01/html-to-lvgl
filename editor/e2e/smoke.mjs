@@ -930,6 +930,21 @@ try {
     assert.equal(await page.getByTestId('attr-text').inputValue(), 'Pump offline');
     const withAlert = await settled((hash) => hash !== before);
 
+    // A text field has a check box prop and text props; its parts are the box and the hint, and the error color shows on both.
+    await page.getByTestId('component-kind').selectOption('textfield');
+    await page.getByTestId('component-prop-textfield-helperText').fill('Too short');
+    await page.getByTestId('component-prop-textfield-error').check();
+    await page.getByTestId('add-component').click();
+    await page.getByTestId('added-textfield').waitFor({ timeout: 2000 });
+    await page.getByTestId('added-textfield_input').waitFor({ timeout: 2000 });
+    await page.getByTestId('added-textfield_help').waitFor({ timeout: 2000 });
+    await page.getByTestId('tree-row-textfield_input').click();
+    assert.equal(await page.getByTestId('attr-style_border_color').inputValue(), '0xdc2626', 'the error shows in the box\'s border');
+    await page.getByTestId('tree-row-textfield').click();
+    await page.getByTestId('remove-node').click();
+    assert.equal(await page.getByTestId('tree-row-textfield').count(), 0);
+    assert.equal(await page.getByTestId('tree-row-textfield_input').count(), 0, 'and with it the parts inside');
+
     // Two of the same kind get their own names; a wrong value is refused in words and adds nothing.
     await page.getByTestId('component-kind').selectOption('progress');
     await page.getByTestId('component-prop-progress-min').fill('50');
