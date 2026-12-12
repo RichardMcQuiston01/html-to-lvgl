@@ -20,16 +20,18 @@ const dashboard = () => JSON.parse(readFileSync(join(here, 'golden-editor', 'ir_
 const names = (view) => [view.attrs?.name, ...view.children.flatMap(names)].filter((n) => typeof n === 'string');
 
 test('every builder is for a registry component, and lists the registry\'s props exactly', () => {
-  assert.ok(COMPONENT_BUILDERS.length >= 6);
+  assert.ok(COMPONENT_BUILDERS.length >= 17);
   for (const builder of COMPONENT_BUILDERS) {
     const component = registry.components.find((c) => c.name === builder.name);
     assert.ok(component, `${builder.name} is not in the registry`);
     const own = builder.props.filter((p) => p.content !== true);
-    // A registry default of empty text means "taken from the children"; a builder starts with visible text instead.
-    const shape = (prop, defaultOf) => ({ name: prop.name, type: prop.type, enum: prop.enum, default: defaultOf(prop) });
+    // A prop marked unset has a registry default that means "not given"; a builder starts with a useful value instead, so only its default is left out of the comparison.
+    const shape = (prop, ignoreDefault) => ({ name: prop.name, type: prop.type, enum: prop.enum, default: ignoreDefault ? null : prop.default });
+    const left = Object.keys(builder.leaves ?? {});
+    for (const name of left) assert.ok(component.props.some((p) => p.name === name), `${builder.name} leaves out ${name}, which the registry does not have`);
     assert.deepEqual(
-      own.map((prop) => shape(prop, (p) => p.default)),
-      component.props.map((prop) => shape(prop, (p) => (p.default === '' ? own.find((o) => o.name === p.name)?.default : p.default))),
+      own.map((prop) => shape(prop, prop.unset === true)),
+      component.props.filter((p) => !left.includes(p.name)).map((prop) => shape(prop, own.find((o) => o.name === prop.name)?.unset === true)),
       `${builder.name}: props differ from the registry`,
     );
     for (const prop of builder.props.filter((p) => p.content === true)) {
@@ -59,7 +61,11 @@ test('resolveProps fills in defaults and refuses a wrong type, an unknown prop o
 });
 
 for (const builder of COMPONENT_BUILDERS) {
-  const variants = [{}, ...builder.props.filter((p) => p.enum !== undefined).flatMap((p) => p.enum.map((choice) => ({ [p.name]: choice })))];
+  const variants = [
+    {},
+    ...builder.props.filter((p) => p.enum !== undefined).flatMap((p) => p.enum.map((choice) => ({ [p.name]: choice }))),
+    ...builder.props.filter((p) => p.type === 'bool').map((p) => ({ [p.name]: true })),
+  ];
   for (const given of variants) {
     test(`${builder.name} ${JSON.stringify(given)}: valid operations, unique names, converts without a diagnostic`, () => {
       const resolved = resolveProps(builder, given);
@@ -75,7 +81,7 @@ for (const builder of COMPONENT_BUILDERS) {
       for (const name of added) assert.ok(!taken.has(name), `${name} was already in the page`);
       assert.equal(operations[0].parent, 'cards');
       assert.equal(operations[0].index, 1);
-      assert.equal('x' in operations[0].attrs, false, 'a flex parent places the widget itself');
+      if (operations[0].attrs['ignore_layout'] !== true) assert.equal('x' in operations[0].attrs, false, 'a flex parent places the widget itself');
 
       const diagnostics = createDiagnostics();
       const view = applyOverrides(ir.view, { version: 2, structure: operations, nodes: {} }, { diagnostics });

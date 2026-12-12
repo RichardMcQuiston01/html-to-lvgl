@@ -19,8 +19,9 @@
  *
  * Each builder lists its props. The props the registry exports for the same
  * component must appear here with the same type, default and choices (except
- * that where the registry's default is empty text, meaning "taken from the
- * children", a builder starts with visible text); a builder may add content props (a title, a message) the registry has no use
+ * a prop marked `unset`, whose registry default means "not given", where a
+ * builder starts with a useful value; and a prop listed in `leaves`, which the
+ * builder cannot make); a builder may add content props (a title, a message) the registry has no use
  * for, because a recognized component takes that text from its children.
  * tests/component-builders.test.mjs holds the two together.
  *
@@ -35,6 +36,10 @@
  * @property {Array<string | number>} [enum]
  * @property {string} label    Shown next to the field.
  * @property {boolean} [content]  True for a prop the registry does not have (text the component's children carry).
+ * @property {boolean} [unset]    True when the registry's default means "not given" (empty text, or 0 for a count); the builder starts with a useful value instead.
+ * @property {number} [min]       For a number: the lowest value accepted.
+ * @property {number} [max]       For a number: the highest value accepted.
+ * @property {boolean} [integer]  For a number: whole numbers only.
  *
  * @typedef {Record<string, string | number | boolean>} Props
  * @typedef {Record<string, string | number | boolean>} Attrs
@@ -50,6 +55,7 @@
  * @property {string} label        Shown on the palette button.
  * @property {string} description
  * @property {BuilderProp[]} props
+ * @property {Record<string, string>} [leaves]  Registry props the builder does not offer, each with the reason.
  * @property {(props: Props) => WidgetSpec} build  Takes props already checked by {@link resolveProps}.
  *
  * @typedef {object} AddOperation
@@ -146,7 +152,7 @@ const chip = {
   label: 'Chip',
   description: 'A small rounded tag with a label.',
   props: [
-    { name: 'label', type: 'string', default: 'Chip', label: 'Label' },
+    { name: 'label', type: 'string', default: 'Chip', label: 'Label', unset: true },
     { name: 'variant', type: 'string', default: 'filled', enum: ['filled', 'outlined'], label: 'Variant' },
   ],
   build: (props) => {
@@ -173,7 +179,7 @@ const badge = {
   label: 'Badge',
   description: 'A count or a dot. The element it sits on is not part of it.',
   props: [
-    { name: 'content', type: 'string', default: '4', label: 'Content' },
+    { name: 'content', type: 'string', default: '4', label: 'Content', unset: true },
     { name: 'variant', type: 'string', default: 'standard', enum: ['standard', 'dot'], label: 'Variant' },
   ],
   build: (props) => {
@@ -242,8 +248,310 @@ const progress = {
   },
 };
 
+/** A transparent box that only lays its children out. */
+const LAYOUT = Object.freeze({ style_bg_opa: 0, style_border_width: 0, style_radius: 0, style_shadow_width: 0, style_pad_all: 0, scrollable: false });
+const CENTERED = Object.freeze({ flex_flow: 'row', style_flex_main_place: 'center', style_flex_cross_place: 'center', style_flex_track_place: 'center' });
+
+/** Text split at commas into trimmed, non-empty items. @param {unknown} text @returns {string[]} */
+const itemsOf = (text) => String(text).split(',').map((item) => item.trim()).filter((item) => item !== '');
+
+/** @type {ComponentBuilder} */
+const paper = {
+  name: 'paper',
+  label: 'Paper',
+  description: 'A plain surface with a line of text.',
+  props: [
+    { name: 'variant', type: 'string', default: 'elevation', enum: ['elevation', 'outlined'], label: 'Variant' },
+    { name: 'text', type: 'string', default: 'Paper', label: 'Text', content: true },
+  ],
+  build: (props) => ({
+    name: 'paper',
+    tag: 'lv_obj',
+    attrs: {
+      width: 280, height: 40, style_bg_color: '0xffffff',
+      ...(props['variant'] === 'outlined'
+        ? { style_border_width: 1, style_border_color: '0xe0e0e0', style_shadow_width: 0 }
+        : { style_border_width: 0, style_shadow_color: '0x000000', style_shadow_opa: 31, style_shadow_width: 3, style_shadow_offset_y: 1 }),
+      style_radius: 4, style_pad_all: 0, scrollable: false,
+    },
+    children: [{ name: 'paper_text', tag: 'lv_label', attrs: { align: 'left_mid', x: 12, text: String(props['text']), style_text_font: 'montserrat_12', style_text_color: '0x000000' } }],
+  }),
+};
+
+/** @type {ComponentBuilder} */
+const avatar = {
+  name: 'avatar',
+  label: 'Avatar',
+  description: 'A colored circle or square with initials.',
+  props: [
+    { name: 'shape', type: 'string', default: 'circular', enum: ['circular', 'rounded', 'square'], label: 'Shape' },
+    { name: 'initials', type: 'string', default: 'AB', label: 'Initials', unset: true },
+  ],
+  leaves: { src: 'a picture needs an image file the page does not have; set one on the widget afterwards' },
+  build: (props) => ({
+    name: 'avatar',
+    tag: 'lv_obj',
+    attrs: {
+      width: 40, height: 40, style_bg_color: '0x3f51b5', style_border_width: 0,
+      style_radius: props['shape'] === 'circular' ? 32767 : props['shape'] === 'rounded' ? 8 : 0,
+      style_shadow_width: 0, style_pad_all: 0, ...CENTERED, scrollable: false,
+    },
+    children: [{ name: 'avatar_initials', tag: 'lv_label', attrs: { text: String(props['initials']), style_text_font: 'montserrat_16', style_text_color: '0xffffff' } }],
+  }),
+};
+
+/** @type {ComponentBuilder} */
+const toggle = {
+  name: 'switch',
+  label: 'Switch',
+  description: 'An on/off switch.',
+  props: [
+    { name: 'checked', type: 'bool', default: false, label: 'On' },
+    { name: 'disabled', type: 'bool', default: false, label: 'Disabled' },
+  ],
+  build: (props) => ({
+    name: 'switch',
+    tag: 'lv_switch',
+    attrs: {
+      width: 44, height: 24,
+      ...(props['checked'] === true ? { checked: true } : {}),
+      ...(props['disabled'] === true ? { disabled: true } : {}),
+      style_bg_opa: 0, style_border_width: 0, style_pad_hor: 0, style_pad_ver: 0, 'style_bg_opa:indicator': 255, 'style_pad_all:knob': 0,
+      'style_bg_color:indicator': '0xcbd5e1', 'style_bg_color:knob': '0xffffff',
+      ...(props['checked'] === true ? { 'style_bg_color:checked:indicator': '0x2563eb', 'style_bg_color:checked:knob': '0xffffff' } : {}),
+    },
+  }),
+};
+
+/** @type {ComponentBuilder} */
+const slider = {
+  name: 'slider',
+  label: 'Slider',
+  description: 'A slider between a lowest and a highest value.',
+  props: [
+    { name: 'min', type: 'number', default: 0, label: 'Min' },
+    { name: 'max', type: 'number', default: 100, label: 'Max' },
+    { name: 'value', type: 'number', default: 0, label: 'Value' },
+    { name: 'disabled', type: 'bool', default: false, label: 'Disabled' },
+  ],
+  build: (props) => {
+    const min = finite(props['min'], 0);
+    const max = finite(props['max'], 100);
+    return {
+      name: 'slider',
+      tag: 'lv_slider',
+      attrs: {
+        width: 280, height: 6, min_value: min, max_value: max, value: Math.min(max, Math.max(min, finite(props['value'], min))),
+        ...(props['disabled'] === true ? { disabled: true } : {}),
+        style_bg_color: '0xcbd5e1', style_bg_opa: 255, style_radius: 3, 'style_bg_color:indicator': '0x0d9488', 'style_radius:indicator': 3,
+        'style_bg_color:knob': '0x0f766e', 'style_radius:knob': 8, 'style_pad_all:knob': 5,
+      },
+    };
+  },
+};
+
+/** @type {ComponentBuilder} */
+const textfield = {
+  name: 'textfield',
+  label: 'Text field',
+  description: 'A text box with an optional label above it and a hint below.',
+  props: [
+    { name: 'label', type: 'string', default: 'Label', label: 'Label', unset: true },
+    { name: 'value', type: 'string', default: '', label: 'Value' },
+    { name: 'placeholder', type: 'string', default: '', label: 'Placeholder' },
+    { name: 'helperText', type: 'string', default: '', label: 'Hint' },
+    { name: 'multiline', type: 'bool', default: false, label: 'Several lines' },
+    { name: 'password', type: 'bool', default: false, label: 'Password' },
+    { name: 'error', type: 'bool', default: false, label: 'Error' },
+    { name: 'disabled', type: 'bool', default: false, label: 'Disabled' },
+  ],
+  build: (props) => {
+    const label = String(props['label']);
+    const helper = String(props['helperText']);
+    const multiline = props['multiline'] === true;
+    const error = props['error'] === true;
+    const inputHeight = multiline ? 64 : 28;
+    /** @type {WidgetSpec[]} */
+    const children = [];
+    if (label !== '') children.push({ name: 'textfield_label', tag: 'lv_label', attrs: { text: label, style_text_font: 'montserrat_10', style_text_color: '0x475569' } });
+    children.push({
+      name: 'textfield_input',
+      tag: 'lv_textarea',
+      attrs: {
+        width: 280, height: inputHeight, style_text_font: 'montserrat_12', style_text_color: '0x0f172a', one_line: !multiline,
+        ...(String(props['value']) !== '' ? { text: String(props['value']) } : {}),
+        ...(String(props['placeholder']) !== '' ? { placeholder_text: String(props['placeholder']) } : {}),
+        ...(props['password'] === true ? { password_mode: true } : {}),
+        ...(props['disabled'] === true ? { disabled: true } : {}),
+        style_bg_color: '0xffffff', style_border_width: 1, style_border_color: error ? '0xdc2626' : '0x94a3b8', style_radius: 4, style_shadow_width: 0,
+        style_pad_hor: 8, style_pad_ver: 5,
+      },
+    });
+    if (helper !== '') children.push({ name: 'textfield_help', tag: 'lv_label', attrs: { text: helper, style_text_font: 'montserrat_10', style_text_color: error ? '0xdc2626' : '0x64748b' } });
+    const height = inputHeight + (label !== '' ? 14 + 2 : 0) + (helper !== '' ? 14 + 2 : 0);
+    return { name: 'textfield', tag: 'lv_obj', attrs: { width: 280, height, ...LAYOUT, flex_flow: 'column', style_pad_row: 2 }, children };
+  },
+};
+
+/** @type {ComponentBuilder} */
+const select = {
+  name: 'select',
+  label: 'Select',
+  description: 'A drop-down list. A placeholder becomes the first option and is the one shown.',
+  props: [
+    { name: 'selected', type: 'number', default: 0, label: 'Selected', integer: true, min: 0 },
+    { name: 'placeholder', type: 'string', default: '', label: 'Placeholder' },
+    { name: 'options', type: 'string', default: 'One, Two, Three', label: 'Options (comma-separated)', content: true },
+  ],
+  build: (props) => {
+    const items = itemsOf(props['options']);
+    const placeholder = String(props['placeholder']);
+    const all = placeholder !== '' ? [placeholder, ...items] : items;
+    const selected = placeholder !== '' ? 0 : Math.min(Math.max(0, items.length - 1), finite(props['selected'], 0));
+    return {
+      name: 'select',
+      tag: 'lv_dropdown',
+      attrs: {
+        width: 200, height: 32, options: all.join('\n'), selected,
+        style_bg_color: '0xffffff', style_border_width: 1, style_border_color: '0xced4da', style_radius: 4, style_shadow_width: 0,
+        style_pad_left: 10, style_text_font: 'montserrat_12', style_text_color: '0x212529',
+      },
+    };
+  },
+};
+
+/** @type {ComponentBuilder} */
+const icon = {
+  name: 'icon',
+  label: 'Icon',
+  description: 'A named, fixed-size placeholder box for a glyph the page draws some other way.',
+  props: [{ name: 'hint', type: 'string', default: 'icon', label: 'Name' }],
+  build: (props) => ({
+    name: `icon_${String(props['hint']).trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'icon'}`,
+    tag: 'lv_obj',
+    attrs: { width: 24, height: 24, style_bg_opa: 0, style_border_width: 1, style_border_color: '0x64748b', style_radius: 0, style_shadow_width: 0, style_pad_all: 0, scrollable: false },
+  }),
+};
+
+/** @type {ComponentBuilder} */
+const appbar = {
+  name: 'appbar',
+  label: 'App bar',
+  description: 'A header bar with a title. Any position but static is pinned to the top of the page.',
+  props: [
+    { name: 'title', type: 'string', default: 'Title', label: 'Title', unset: true },
+    { name: 'position', type: 'string', default: 'static', enum: ['fixed', 'sticky', 'static', 'absolute', 'relative'], label: 'Position' },
+  ],
+  build: (props) => {
+    const pinned = props['position'] !== 'static' && props['position'] !== 'relative';
+    return {
+      name: 'appbar',
+      tag: 'lv_obj',
+      attrs: {
+        ...(pinned ? { x: 0, y: 0, ignore_layout: true, width: 320 } : { width: 280 }), height: 48, style_bg_color: '0x263238', style_border_width: 0, style_radius: 0, style_shadow_width: 0,
+        style_pad_left: 12, style_pad_right: 12, style_pad_top: 0, style_pad_bottom: 0, flex_flow: 'row', style_flex_cross_place: 'center', style_flex_track_place: 'center', style_pad_column: 12, scrollable: false,
+      },
+      children: [{ name: 'appbar_title', tag: 'lv_label', attrs: { flex_grow: 1, text: String(props['title']), style_text_font: 'montserrat_18', style_text_color: '0xeceff1' } }],
+    };
+  },
+};
+
+/** @type {ComponentBuilder} */
+const breadcrumbs = {
+  name: 'breadcrumbs',
+  label: 'Breadcrumbs',
+  description: 'A trail of places, the last one in dark text.',
+  props: [
+    { name: 'separator', type: 'string', default: '/', label: 'Separator' },
+    { name: 'items', type: 'string', default: 'Home, Library, Data', label: 'Items (comma-separated)', content: true },
+  ],
+  build: (props) => {
+    const items = itemsOf(props['items']);
+    const separator = String(props['separator']);
+    /** @type {WidgetSpec[]} */
+    const children = [];
+    items.forEach((item, position) => {
+      const last = position === items.length - 1;
+      children.push({ name: 'crumb', tag: 'lv_label', attrs: { text: item, style_text_font: 'montserrat_10', style_text_color: last ? '0x111827' : '0x2563eb' } });
+      if (!last && separator !== '') children.push({ name: 'crumb_separator', tag: 'lv_label', attrs: { text: separator, style_text_font: 'montserrat_10', style_text_color: '0x9ca3af' } });
+    });
+    return { name: 'breadcrumbs', tag: 'lv_obj', attrs: { width: 280, height: 15, ...LAYOUT, flex_flow: 'row', style_flex_cross_place: 'center', style_flex_track_place: 'center', style_pad_column: 6 }, children };
+  },
+};
+
+/** @type {ComponentBuilder} */
+const pagination = {
+  name: 'pagination',
+  label: 'Pagination',
+  description: 'Page buttons with previous and next; the current page is filled.',
+  props: [
+    { name: 'count', type: 'number', default: 5, label: 'Pages', unset: true, integer: true, min: 1, max: 20 },
+    { name: 'current', type: 'number', default: 1, label: 'Current page', unset: true, integer: true, min: 1 },
+  ],
+  build: (props) => {
+    const count = Math.round(finite(props['count'], 5));
+    const current = Math.min(count, Math.max(1, Math.round(finite(props['current'], 1))));
+    /** @param {string} text @param {boolean} filled @returns {WidgetSpec} */
+    const button = (text, filled) => ({
+      name: 'page',
+      tag: 'lv_obj',
+      attrs: {
+        width: 32, height: 32, ...(filled ? { style_bg_color: '0x2563eb', style_border_width: 0 } : { style_bg_opa: 0, style_border_width: 1, style_border_color: '0xd1d5db' }),
+        style_radius: 6, style_shadow_width: 0, style_pad_all: 0, scrollable: false,
+      },
+      children: [{ name: 'page_label', tag: 'lv_label', attrs: { align: 'center', text, style_text_font: 'montserrat_12', style_text_color: filled ? '0xffffff' : '0x374151', style_text_align: 'center' } }],
+    });
+    const pages = Array.from({ length: count }, (_, position) => button(String(position + 1), position + 1 === current));
+    return { name: 'pagination', tag: 'lv_obj', attrs: { width: (count + 2) * 36 - 4, height: 32, ...LAYOUT, flex_flow: 'row', style_pad_column: 4 }, children: [button('<', false), ...pages, button('>', false)] };
+  },
+};
+
+/** @type {ComponentBuilder} */
+const stepper = {
+  name: 'stepper',
+  label: 'Stepper',
+  description: 'Numbered steps: the ones before "completed" and the active one are filled.',
+  props: [
+    { name: 'orientation', type: 'string', default: 'horizontal', enum: ['horizontal', 'vertical'], label: 'Orientation' },
+    { name: 'count', type: 'number', default: 3, label: 'Steps', unset: true, integer: true, min: 1, max: 10 },
+    { name: 'active', type: 'number', default: 0, label: 'Active step (from 0)', integer: true, min: 0 },
+    { name: 'completed', type: 'number', default: 0, label: 'Steps completed', integer: true, min: 0 },
+    { name: 'steps', type: 'string', default: 'Cart, Shipping, Payment', label: 'Step names (comma-separated)', content: true },
+  ],
+  build: (props) => {
+    const count = Math.round(finite(props['count'], 3));
+    const names = itemsOf(props['steps']);
+    const vertical = props['orientation'] === 'vertical';
+    const active = Math.round(finite(props['active'], 0));
+    const completed = Math.round(finite(props['completed'], 0));
+    const steps = Array.from({ length: count }, (_, position) => {
+      const done = position < completed || position === active;
+      /** @type {WidgetSpec} */
+      const dot = {
+        name: 'step_dot', tag: 'lv_obj',
+        attrs: { width: 24, height: 24, style_bg_color: done ? '0x2563eb' : '0xe5e7eb', style_border_width: 0, style_radius: 12, style_shadow_width: 0, style_pad_all: 0, scrollable: false },
+        children: [{ name: 'step_number', tag: 'lv_label', attrs: { align: 'center', text: String(position + 1), style_text_font: 'montserrat_12', style_text_color: done ? '0xffffff' : '0x6b7280', style_text_align: 'center' } }],
+      };
+      /** @type {WidgetSpec} */
+      const caption = { name: 'step_label', tag: 'lv_label', attrs: { text: names[position] ?? `Step ${position + 1}`, style_text_font: 'montserrat_10', style_text_color: '0x6b7280' } };
+      return {
+        name: 'step', tag: 'lv_obj',
+        attrs: vertical
+          ? { width: 140, height: 28, ...LAYOUT, flex_flow: 'row', style_flex_cross_place: 'center', style_flex_track_place: 'center', style_pad_column: 8 }
+          : { flex_grow: 1, width: 90, height: 40, ...LAYOUT, flex_flow: 'column', style_flex_cross_place: 'center', style_flex_track_place: 'center', style_pad_row: 4 },
+        children: [dot, caption],
+      };
+    });
+    return {
+      name: 'stepper', tag: 'lv_obj',
+      attrs: vertical ? { width: 140, height: count * 28 + (count - 1) * 8, ...LAYOUT, flex_flow: 'column', style_pad_row: 8 } : { width: 280, height: 40, ...LAYOUT, flex_flow: 'row' },
+      children: steps,
+    };
+  },
+};
+
 /** The components the editor can build, in palette order. */
-export const COMPONENT_BUILDERS = Object.freeze([card, alert, chip, badge, divider, progress]);
+export const COMPONENT_BUILDERS = Object.freeze([card, paper, alert, chip, badge, avatar, icon, divider, progress, slider, toggle, textfield, select, appbar, breadcrumbs, pagination, stepper]);
 
 /** The builder for a component, or null. @param {string} name */
 export const builderFor = (name) => COMPONENT_BUILDERS.find((builder) => builder.name === name) ?? null;
@@ -270,6 +578,9 @@ export function resolveProps(builder, given = {}) {
     const at = `${builder.name}.${prop.name}`;
     if (prop.type === 'number') {
       if (typeof value !== 'number' || !Number.isFinite(value)) errors.push(`${at} must be a number, got ${JSON.stringify(value) ?? 'nothing'}`);
+      else if (prop.integer === true && !Number.isInteger(value)) errors.push(`${at} must be a whole number, got ${value}`);
+      else if (prop.min !== undefined && value < prop.min) errors.push(`${at} must be at least ${prop.min}, got ${value}`);
+      else if (prop.max !== undefined && value > prop.max) errors.push(`${at} must be at most ${prop.max}, got ${value}`);
     } else if (prop.type === 'bool') {
       if (typeof value !== 'boolean') errors.push(`${at} must be true or false, got ${JSON.stringify(value) ?? 'nothing'}`);
     } else if (typeof value !== 'string') {

@@ -241,7 +241,7 @@ Two limits come from LVGL. A font that is registered cannot be replaced, so when
 
 **Move and resize.** The sample IR (`tests/golden-editor/ir_dashboard.json`) shows two situations. Nodes inside a flex container (`flex_flow: row` or `column`) carry `width` and `height` but no `x` or `y`; LVGL computes their position. Only nodes placed absolutely carry `x` and `y` (the `usage_label` and `bar` nodes). So v1 can resize any node that has `width` and `height`, and move only absolutely placed nodes. Moving a flex child means reordering it among its siblings, which is a structural IR edit. Free dragging of flex children is not supported.
 
-**Palette.** The registry describes HTML recognizers: `build(node, ctx)` takes a Chromium-measured `UiNode` and returns a replacement `UiNode` (`src/recognize.mjs`). There is no function from `props` to an IR subtree in the registry, so the editor has its own: `src/component-builders.mjs` holds a builder for six components (Card, Alert, Chip, Badge, Divider, Progress). A builder takes the component's props and describes a small tree of plain widgets, which becomes the sidecar's own `add` operations, one per widget, parents first. So a component added from the palette is edited, moved, undone and saved exactly like a widget added from the **Add** row, and the widgets carry no marker that says they came from a component. What a builder makes mirrors what the converter makes for the same component (the same tags, attributes and colors as `tests/golden/*.xml`), and `tests/component-builders.test.mjs` keeps each builder's props equal to the registry's. The other 21 components have no builder yet; plain widgets (a `lv_button`, a `lv_label`) are added from the **Add** row.
+**Palette.** The registry describes HTML recognizers: `build(node, ctx)` takes a Chromium-measured `UiNode` and returns a replacement `UiNode` (`src/recognize.mjs`). There is no function from `props` to an IR subtree in the registry, so the editor has its own: `src/component-builders.mjs` holds a builder for 17 components (Card, Paper, Alert, Chip, Badge, Avatar, Icon, Divider, Progress, Slider, Switch, Text field, Select, App bar, Breadcrumbs, Pagination, Stepper). A builder takes the component's props and describes a small tree of plain widgets, which becomes the sidecar's own `add` operations, one per widget, parents first. So a component added from the palette is edited, moved, undone and saved exactly like a widget added from the **Add** row, and the widgets carry no marker that says they came from a component. What a builder makes mirrors what the converter makes for the same component (the same tags, attributes and colors as `tests/golden/*.xml`), and `tests/component-builders.test.mjs` keeps each builder's props equal to the registry's. The other 10 (Accordion, Modal, Drawer, Menu, Snackbar, Date picker, Tabs, App bar with tabs, Bottom navigation, Toolbar) have none yet: they are overlays, hidden states or a native tab view, and each needs a decision about what a snapshot of it should show; plain widgets (a `lv_button`, a `lv_label`) are added from the **Add** row.
 
 ### What it cannot do
 
@@ -249,7 +249,7 @@ Two limits come from LVGL. A font that is registered cannot be replaced, so when
 |---|---|
 | Round-trip back to HTML, React or Vue | The converter is one-way; this is the stated non-goal. |
 | Author a new component | Components are code (`match`, `build`) in `src/components/` or plugins, not data. |
-| Insert any registry component from the palette | Six have builders (Card, Alert, Chip, Badge, Divider, Progress). The rest need one each; a builder is about 20 lines plus its test. |
+| Insert any registry component from the palette | 17 of 27 have builders. The other ten (overlays, tabs, accordion, date picker, toolbar) need one each, and for most of them a decision about what a snapshot shows. |
 | Multi-user editing | Local files only. |
 | Edit fonts or images | Fonts are build artifacts of the original run (`src/ir.mjs`); `assets` lists names only. |
 | Merge IR edits into a re-converted page | No merge exists. |
@@ -279,7 +279,7 @@ Two limits come from LVGL. A font that is registered cannot be replaced, so when
 | Read and write endpoints for `<page>.ir.json` and `<page>.lvgl.json` | Save and reopen. | **Sidecar half done** (`GET` and `PUT /sidecar/<name>`, started with `--workspace <dir>`): validated before writing, atomic, no sub-directories, no links followed. IR files are still opened with the browser's file picker; IR endpoints come with M4, when the editor first changes the IR. |
 | Sidecar from an edit list | The editor holds edits; the sidecar is a diff against the converted view. | A pure function: `diffViewToSidecar(baseView, editedView)` returning a sidecar and a list of edits it cannot express. |
 | Name provenance | Warn about unstable names. | Optionally add `meta.nameSource: "author" \| "derived"` to the IR; changes the schema, so it needs an `irVersion` decision. |
-| Props to IR builder | Palette insert of components. | **Done for six components** (`src/component-builders.mjs`); the others are added one at a time. |
+| Props to IR builder | Palette insert of components. | **Done for 17 of 27 components** (`src/component-builders.mjs`); the others are added one at a time. |
 | A tree path for nameless nodes | Tabview parts and behavior tags have no `name`. | Address by path from the nearest named ancestor, as `src/ir.mjs` suggests. |
 
 ### Hit-testing: what the IR carries and where it falls short
@@ -308,7 +308,7 @@ The honest fix is a layout dump from the engine. After the final frame, the rend
 | Render latency is unmeasured | If one render takes over a second, live editing will feel slow. Mitigation: render on pause or on commit, not on every keystroke. |
 | IR edits and re-conversion diverge | A user who edits the IR and later changes the HTML loses the edits. The editor must say so before the first structural edit. A real merge is a research item. |
 | Unstable class-derived names | The sidecar can silently hit the wrong widget. Mitigated by warnings, not solved. |
-| Palette inserts six components, not all 27 | Registry `build()` works on browser-measured nodes, so each component needs its own props-to-widgets builder. The six cover what is added most; a builder is small, but its look must match what the converter makes (a test builds each one and converts it). |
+| Palette inserts 17 components, not all 27 | Registry `build()` works on browser-measured nodes, so each component needs its own props-to-widgets builder. A builder is small, but its look must match what the converter makes (a test builds every variant of each one and converts it). |
 | IR schema may need to change | Name provenance and any layout boxes would change `irVersion`. Decide before the editor stores IR files at scale. |
 | Preview API shape unverified | Lane C code was not available. Re-read `src/render-api.mjs` before starting the client. |
 | Fidelity versus the browser | The render may not match the original web page; the editor shows the LVGL result, which is what matters, but users may be surprised. |
