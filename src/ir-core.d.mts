@@ -13,6 +13,8 @@ export class IrError extends Error {
   errors: string[];
 }
 
+/** The IR as the file `--export-ir` writes: two-space JSON and a final newline. */
+export const stringifyIr: (ir: unknown) => string;
 export function validateIr(ir: unknown): { ok: boolean; errors: string[] };
 /** Parse (a string or an object) and validate an IR. Throws IrError listing every problem. */
 export function importIr(json: unknown): ImportedIr;

@@ -11,6 +11,7 @@ import { EXAMPLE_FILE_NAME, EXAMPLE_IR } from './example';
 import { checkHealth, fetchFontBytes, fetchFonts, fetchSidecar, saveSidecar } from './lib/api';
 import { builderFor, componentOperations, type Props } from '../../src/component-builders.mjs';
 import { isFlex, layoutInfo, planDrag } from './lib/geometry';
+import { editedIr, editedIrFileName } from './lib/irExport';
 import { canRedo, canUndo, createHistory, pushHistory, redoHistory, undoHistory, type History } from './lib/history';
 import { designSize, parseIrText } from './lib/irFile';
 import { chooseRenderer, createApiRenderer, readEnginePreference, type Renderer } from './lib/renderer';
@@ -564,6 +565,21 @@ export function App() {
     setDownloaded(true);
   }, [ir.name, sidecar]);
 
+  // The page with the edits applied, as an IR file that needs no sidecar. The page's own files are not touched.
+  const exportIr = useCallback(() => {
+    const result = editedIr(ir, sidecar);
+    if (!result.ok) {
+      setHint(`Could not export the IR: ${result.message}${result.errors.length > 0 ? ` (${result.errors.join('; ')})` : ''}`);
+      return;
+    }
+    downloadText(editedIrFileName(ir.name), result.text);
+    setHint(
+      result.skipped.length > 0
+        ? `Exported the IR, but ${result.skipped.length} edit${result.skipped.length === 1 ? '' : 's'} could not be applied and ${result.skipped.length === 1 ? 'was' : 'were'} left out: ${result.skipped.join(' ')}`
+        : `Exported ${editedIrFileName(ir.name)} with ${result.edits === 0 ? 'no edits' : `${result.edits} edit${result.edits === 1 ? '' : 's'} applied`}.`,
+    );
+  }, [ir, sidecar]);
+
   const save = useCallback(async () => {
     if (workspace === 'off') {
       if (countEdits(sidecar) > 0) downloadSidecar();
@@ -756,6 +772,7 @@ export function App() {
         onUndo={undo}
         onRedo={redo}
         onSave={() => void save()}
+        onExportIr={exportIr}
         downloaded={downloaded && !dirty}
         onOpenSidecar={(file) => void onOpenSidecar(file)}
         fontKeys={localFonts.map((font) => font.key)}
