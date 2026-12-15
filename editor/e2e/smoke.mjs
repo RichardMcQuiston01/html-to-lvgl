@@ -790,6 +790,23 @@ try {
     assert.doesNotMatch(readFileSync(structureSidecarFile, 'utf8'), /"remove"/, 'the undone Delete left no trace');
   });
 
+  await step('Export IR downloads the page with its edits applied: the converter builds it, with no sidecar, into the XML of the page with the sidecar', async () => {
+    const [download] = await Promise.all([page.waitForEvent('download', { timeout: 5000 }), page.getByTestId('export-ir').click()]);
+    assert.equal(download.suggestedFilename(), 'structure.edited.ir.json', 'not <page>.ir.json, which html2lvgl would pair with the old sidecar');
+    const exportDir = join(scratch, 'export-ir');
+    mkdirSync(exportDir, { recursive: true });
+    const exported = join(exportDir, download.suggestedFilename());
+    await download.saveAs(exported);
+    const fromExport = cli(['--from-ir', exported, '-o', join(scratch, 'structure-from-export')]);
+    assert.equal(fromExport.status, 0, fromExport.stderr);
+    assert.equal(fromExport.stderr.trim(), '', 'the converter reports nothing about the exported IR');
+    const xmlHtml = readFileSync(join(scratch, 'structure-from-html', 'structure.xml'), 'utf8');
+    const xmlExport = readFileSync(join(scratch, 'structure-from-export', 'structure.xml'), 'utf8');
+    assert.equal(xmlExport, xmlHtml, 'the exported IR (no sidecar) gives the same XML as the page with the sidecar');
+    assert.match(xmlExport, /name="label"[^>]*text="Hello"/);
+    assert.match(await page.getByTestId('canvas-hint').innerText(), /^Exported structure\.edited\.ir\.json with \d+ edits? applied\.$/);
+  });
+
   await step('reloading restores the whole structure: order, the added widget and its markers', async () => {
     await page.reload(); // the browser does not keep the chosen file, so the editor is back on the example: open the file again
     await canvas.locator('img').waitFor({ timeout: 15000 });

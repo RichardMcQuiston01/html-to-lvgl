@@ -31,6 +31,8 @@ interface ToolbarProps {
   /** The sidecar was just downloaded and nothing has changed since. */
   downloaded: boolean;
   onOpenSidecar: (file: File) => void;
+  /** Download the page with its edits applied as an IR file. */
+  onExportIr: () => void;
   /** The keys of the fonts opened in this page. */
   fontKeys: readonly string[];
   /** Why fonts cannot be opened right now, or null when they can. */
@@ -54,7 +56,7 @@ const API_BADGE: Record<ApiState, { label: string; className: string }> = {
   offline: { label: 'Preview API: offline', className: 'bg-rose-100 text-rose-800 dark:bg-rose-900 dark:text-rose-200' },
 };
 
-export function Toolbar({ fileName, apiState, engine, engineNote, engineUsable, zoom, canUndo, canRedo, editCount, dirty, saveState, onUndo, onRedo, onSave, downloaded, onOpenSidecar, fontKeys, fontsDisabledReason, onOpenFonts, onClearFonts, onRevert, onOpenFile, onLoadExample, onZoomChange }: ToolbarProps) {
+export function Toolbar({ fileName, apiState, engine, engineNote, engineUsable, zoom, canUndo, canRedo, editCount, dirty, saveState, onUndo, onRedo, onSave, downloaded, onOpenSidecar, onExportIr, fontKeys, fontsDisabledReason, onOpenFonts, onClearFonts, onRevert, onOpenFile, onLoadExample, onZoomChange }: ToolbarProps) {
   const fileInput = useRef<HTMLInputElement>(null);
   const sidecarInput = useRef<HTMLInputElement>(null);
   const fontInput = useRef<HTMLInputElement>(null);
@@ -117,6 +119,15 @@ export function Toolbar({ fileName, apiState, engine, engineNote, engineUsable, 
             {saveState === 'saving' ? 'Saving…' : 'Save'}
           </button>
         )}
+        <button
+          type="button"
+          className={buttonClass}
+          onClick={onExportIr}
+          title="Download the page with its edits applied as <page>.edited.ir.json: an IR file that needs no sidecar (html2lvgl --from-ir builds it as it is). The page's own IR file and sidecar are not changed."
+          data-testid="export-ir"
+        >
+          Export IR
+        </button>
         <button type="button" className={buttonClass} onClick={onRevert} disabled={!dirty} title="Discard the edits made since the last save" data-testid="revert">
           Revert
         </button>
