@@ -550,8 +550,222 @@ const stepper = {
   },
 };
 
+
+/** A button the dialogs, drawers and bars share: a filled or flat button with a centered label. */
+const plainButton = (/** @type {string} */ name, /** @type {string} */ text, /** @type {string} */ fill, /** @type {string} */ ink) => ({
+  name, tag: 'lv_button',
+  attrs: { width: textWidth(text, 12) + 24, height: 26, ...(fill === '' ? { style_bg_opa: 0 } : { style_bg_color: fill }), style_border_width: 0, style_radius: 4, style_shadow_width: 0, style_pad_all: 0 },
+  children: [{ name: `${name}_label`, tag: 'lv_label', attrs: { align: 'center', text, style_text_font: 'montserrat_12', style_text_color: ink, style_text_align: 'center' } }],
+});
+
+/** What an overlay's builder says about itself: it is a picture of the open state, not a wired control. */
+const STATIC = ' Static: it is drawn as it looks when open and is not wired to a button.';
+
+/** @type {ComponentBuilder} */
+const toolbar = {
+  name: 'toolbar',
+  label: 'Toolbar',
+  description: 'A bar for a title and the controls beside it.',
+  props: [{ name: 'title', type: 'string', default: 'Toolbar', label: 'Title', content: true }],
+  build: (props) => ({
+    name: 'toolbar', tag: 'lv_obj',
+    attrs: { width: 296, height: 40, style_bg_color: '0xf1f3f5', style_border_width: 0, style_radius: 4, style_shadow_width: 0, style_pad_left: 12, style_pad_right: 12, style_pad_top: 0, style_pad_bottom: 0, flex_flow: 'row', style_flex_cross_place: 'center', style_flex_track_place: 'center', scrollable: false },
+    children: [{ name: 'toolbar_title', tag: 'lv_label', attrs: { text: String(props['title']), style_text_font: 'montserrat_14', style_text_color: '0x212529' } }],
+  }),
+};
+
+/** @type {ComponentBuilder} */
+const snackbar = {
+  name: 'snackbar',
+  label: 'Snackbar',
+  description: 'A dark bar with a short message and a Dismiss button.' + STATIC,
+  props: [
+    { name: 'message', type: 'string', default: 'Draft saved', label: 'Message', unset: true },
+    { name: 'open', type: 'bool', default: true, label: 'Shown' },
+  ],
+  build: (props) => ({
+    name: 'snackbar', tag: 'lv_obj',
+    attrs: {
+      x: 12, y: 184, ignore_layout: true, floating: true, width: 296, height: 43, style_bg_color: '0x212529', style_border_width: 0, style_radius: 6, style_shadow_width: 0,
+      style_pad_left: 12, style_pad_right: 12, style_pad_top: 10, style_pad_bottom: 10, flex_flow: 'row', style_flex_main_place: 'space_between', style_flex_cross_place: 'center', style_flex_track_place: 'center', scrollable: false,
+      ...(props['open'] === true ? {} : { hidden: true }),
+    },
+    children: [
+      { name: 'snackbar_message', tag: 'lv_label', attrs: { text: String(props['message']), style_text_font: 'montserrat_12', style_text_color: '0xffffff' } },
+      plainButton('snackbar_dismiss', 'Dismiss', '', '0x6ea8fe'),
+    ],
+  }),
+};
+
+/** @type {ComponentBuilder} */
+const modal = {
+  name: 'modal',
+  label: 'Modal',
+  description: 'A dialog with a title, a line of text and two buttons, over a dimmed page.' + STATIC,
+  props: [
+    { name: 'title', type: 'string', default: 'Delete this item?', label: 'Title', unset: true },
+    { name: 'modal', type: 'bool', default: true, label: 'Dim the page' },
+    { name: 'open', type: 'bool', default: true, label: 'Shown', unset: true },
+    { name: 'text', type: 'string', default: 'This cannot be undone.', label: 'Text', content: true },
+  ],
+  build: (props) => ({
+    name: 'scrim', tag: 'lv_obj',
+    attrs: {
+      x: 0, y: 0, ignore_layout: true, floating: true, width: 320, height: 240, style_bg_color: '0x000000', style_bg_opa: props['modal'] === true ? 128 : 0,
+      style_border_width: 0, style_radius: 0, style_shadow_width: 0, style_pad_all: 0, scrollable: false, ...(props['open'] === true ? {} : { hidden: true }),
+    },
+    children: [{
+      name: 'dialog', tag: 'lv_obj',
+      attrs: { x: 38, y: 69, width: 244, height: 103, style_bg_color: '0xffffff', style_border_width: 0, style_radius: 8, style_shadow_width: 0, style_pad_left: 16, style_pad_right: 16, style_pad_top: 14, style_pad_bottom: 12, flex_flow: 'column', style_pad_row: 6, scrollable: false },
+      children: [
+        { name: 'dialog_title', tag: 'lv_label', attrs: { text: String(props['title']), style_text_font: 'montserrat_14', style_text_color: '0x212529' } },
+        { name: 'dialog_text', tag: 'lv_label', attrs: { text: String(props['text']), style_text_font: 'montserrat_12', style_text_color: '0x495057' } },
+        {
+          name: 'dialog_actions', tag: 'lv_obj',
+          attrs: { style_margin_top: 8, width: 212, height: 26, ...LAYOUT, flex_flow: 'row', style_flex_main_place: 'end', style_pad_column: 8 },
+          children: [plainButton('dialog_cancel', 'Cancel', '0xe9ecef', '0x212529'), plainButton('dialog_ok', 'OK', '0x0d6efd', '0xffffff')],
+        },
+      ],
+    }],
+  }),
+};
+
+/** @type {ComponentBuilder} */
+const drawer = {
+  name: 'drawer',
+  label: 'Drawer',
+  description: 'A panel docked to a screen edge, with a title and a line of text.' + STATIC,
+  props: [
+    { name: 'anchor', type: 'string', default: 'left', enum: ['left', 'right', 'top', 'bottom'], label: 'Edge' },
+    { name: 'open', type: 'bool', default: true, label: 'Shown', unset: true },
+    { name: 'title', type: 'string', default: 'Menu', label: 'Title', unset: true },
+    { name: 'text', type: 'string', default: 'Drawer content', label: 'Text', content: true },
+  ],
+  build: (props) => {
+    const anchor = String(props['anchor']);
+    const sideways = anchor === 'left' || anchor === 'right';
+    const width = sideways ? 216 : 320;
+    const height = sideways ? 240 : 120;
+    return {
+      name: 'drawer', tag: 'lv_obj',
+      attrs: {
+        x: anchor === 'right' ? 320 - width : 0, y: anchor === 'bottom' ? 240 - height : 0, ignore_layout: true, floating: true, width, height,
+        style_bg_color: '0xffffff', style_border_width: 0, style_radius: 0, style_shadow_color: '0x000000', style_shadow_opa: 38, style_shadow_width: 16,
+        style_pad_all: 16, flex_flow: 'column', style_pad_row: 8, scrollable: false, ...(props['open'] === true ? {} : { hidden: true }),
+      },
+      children: [
+        { name: 'drawer_title', tag: 'lv_label', attrs: { text: String(props['title']), style_text_font: 'montserrat_16', style_text_color: '0x212529' } },
+        { name: 'drawer_text', tag: 'lv_label', attrs: { text: String(props['text']), style_text_font: 'montserrat_12', style_text_color: '0x495057' } },
+      ],
+    };
+  },
+};
+
+/** @type {ComponentBuilder} */
+const menu = {
+  name: 'menu',
+  label: 'Menu',
+  description: 'A popup list of items on a white surface; the items are comma separated.' + STATIC,
+  props: [
+    { name: 'open', type: 'bool', default: true, label: 'Shown', unset: true },
+    { name: 'items', type: 'string', default: 'Rename, Duplicate, Delete', label: 'Items (comma separated)', content: true },
+  ],
+  build: (props) => {
+    const items = itemsOf(props['items']);
+    const rows = items.length > 0 ? items : ['Item'];
+    return {
+      name: 'menu', tag: 'lv_obj',
+      attrs: {
+        x: 12, y: 60, ignore_layout: true, floating: true, width: 130, height: rows.length * 27 + 6, style_bg_color: '0xffffff', style_border_width: 1, style_border_color: '0xdee2e6', style_radius: 6,
+        style_shadow_color: '0x000000', style_shadow_opa: 38, style_shadow_width: 10, style_shadow_offset_y: 4, style_pad_left: 0, style_pad_right: 0, style_pad_top: 4, style_pad_bottom: 0, style_pad_row: 0,
+        flex_flow: 'column', scrollable: false, ...(props['open'] === true ? {} : { hidden: true }),
+      },
+      children: rows.map((item) => ({
+        name: 'menu_item', tag: 'lv_obj',
+        attrs: { width: 128, height: 27, ...LAYOUT },
+        children: [{ name: 'menu_item_label', tag: 'lv_label', attrs: { align: 'left_mid', x: 14, text: item, style_text_font: 'montserrat_12', style_text_color: '0x212529' } }],
+      })),
+    };
+  },
+};
+
+/** @type {ComponentBuilder} */
+const accordion = {
+  name: 'accordion',
+  label: 'Accordion',
+  description: 'A header button over a body of text; turn on Expanded to see the body.' + STATIC.replace('drawn as it looks when open', 'drawn as it looks now'),
+  props: [
+    { name: 'expanded', type: 'bool', default: false, label: 'Expanded' },
+    { name: 'title', type: 'string', default: 'Shipping details', label: 'Title', content: true },
+    { name: 'text', type: 'string', default: 'Ships in two business days.', label: 'Text', content: true },
+  ],
+  build: (props) => ({
+    name: 'accordion', tag: 'lv_obj',
+    attrs: { width: 280, height: 'content', style_bg_color: '0xffffff', style_border_width: 1, style_border_color: '0xdee2e6', style_radius: 4, style_shadow_width: 0, style_pad_all: 0, flex_flow: 'column', style_pad_row: 0, scrollable: false },
+    children: [
+      {
+        name: 'accordion_header', tag: 'lv_button',
+        attrs: { width: 278, height: 26, style_bg_color: '0xe7f1ff', style_border_width: 0, style_radius: 3, style_shadow_width: 0, style_pad_all: 0 },
+        children: [{ name: 'accordion_title', tag: 'lv_label', attrs: { align: 'left_mid', x: 10, text: String(props['title']), style_text_font: 'montserrat_12', style_text_color: '0x0c63e4' } }],
+      },
+      {
+        name: 'accordion_body', tag: 'lv_obj',
+        attrs: { width: 278, height: 24, ...LAYOUT, ...(props['expanded'] === true ? {} : { hidden: true }) },
+        children: [{ name: 'accordion_text', tag: 'lv_label', attrs: { align: 'left_mid', x: 10, text: String(props['text']), style_text_font: 'montserrat_10', style_text_color: '0x495057' } }],
+      },
+    ],
+  }),
+};
+
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+/** @type {ComponentBuilder} */
+const datePicker = {
+  name: 'date-picker',
+  label: 'Date picker',
+  description: 'A month grid; Header adds a title row with arrows above it. The arrows do not change the month.',
+  props: [
+    { name: 'shownYear', type: 'number', default: 2024, label: 'Year', integer: true, min: 1970, max: 2100 },
+    { name: 'shownMonth', type: 'number', default: 1, label: 'Month (1 to 12)', integer: true, min: 1, max: 12 },
+    { name: 'selectedDay', type: 'number', default: 0, label: 'Selected day (0 for none)', integer: true, min: 0, max: 31 },
+    { name: 'today', type: 'number', default: 0, label: 'Today (0 for none)', integer: true, min: 0, max: 31 },
+    { name: 'header', type: 'bool', default: true, label: 'Header' },
+  ],
+  build: (props) => {
+    const year = finite(props['shownYear'], 2024);
+    const month = finite(props['shownMonth'], 1);
+    const marked = finite(props['selectedDay'], 0) || finite(props['today'], 0);
+    const arrow = (/** @type {string} */ name, /** @type {string} */ text) => ({
+      name, tag: 'lv_button',
+      attrs: { width: 24, height: 24, style_bg_color: '0xf3f4f6', style_border_width: 0, style_radius: 12, style_shadow_width: 0, style_pad_all: 0 },
+      children: [{ name: `${name}_label`, tag: 'lv_label', attrs: { align: 'center', text, style_text_font: 'montserrat_14', style_text_color: '0x374151', style_text_align: 'center' } }],
+    });
+    /** @type {WidgetSpec[]} */
+    const parts = [];
+    if (props['header'] === true) {
+      parts.push({
+        name: 'picker_head', tag: 'lv_obj',
+        attrs: { width: 274, height: 24, ...LAYOUT, flex_flow: 'row', style_flex_main_place: 'space_between', style_flex_cross_place: 'center', style_flex_track_place: 'center' },
+        children: [arrow('picker_prev', '<'), { name: 'picker_title', tag: 'lv_label', attrs: { text: `${MONTH_NAMES[month - 1]} ${year}`, style_text_font: 'montserrat_12', style_text_color: '0x111827' } }, arrow('picker_next', '>')],
+      });
+    }
+    parts.push({
+      name: 'calendar', tag: 'lv_calendar',
+      attrs: {
+        width: 274, height: 144, ...(marked > 0 ? { today_year: year, today_month: month, today_day: marked } : {}), shown_year: year, shown_month: month,
+        style_text_font: 'montserrat_12', style_text_color: '0x111827',
+      },
+    });
+    return {
+      name: 'picker', tag: 'lv_obj',
+      attrs: { width: 288, height: props['header'] === true ? 186 : 158, style_bg_color: '0xffffff', style_border_width: 1, style_border_color: '0xd1d5db', style_radius: 8, style_shadow_width: 0, style_pad_all: 6, flex_flow: 'column', style_pad_row: 4, scrollable: false },
+      children: parts,
+    };
+  },
+};
+
 /** The components the editor can build, in palette order. */
-export const COMPONENT_BUILDERS = Object.freeze([card, paper, alert, chip, badge, avatar, icon, divider, progress, slider, toggle, textfield, select, appbar, breadcrumbs, pagination, stepper]);
+export const COMPONENT_BUILDERS = Object.freeze([card, paper, alert, chip, badge, avatar, icon, divider, progress, slider, toggle, textfield, select, appbar, breadcrumbs, pagination, stepper, toolbar, snackbar, modal, drawer, menu, accordion, datePicker]);
 
 /** The builder for a component, or null. @param {string} name */
 export const builderFor = (name) => COMPONENT_BUILDERS.find((builder) => builder.name === name) ?? null;
@@ -611,7 +825,8 @@ function uniqueName(/** @type {string} */ base, /** @type {ReadonlySet<string>} 
  * the component's root first, then its parts, each after the widget that holds
  * it. Names are made unique against `taken` (every name already in the page)
  * and each other. A parent that places its children itself (`parentIsFlex`)
- * gets none of its own; otherwise the root starts at 10, 10.
+ * gets none of its own; otherwise the root starts at 10, 10 unless the builder
+ * places it (a pinned bar, a drawer).
  *
  * @param {ComponentBuilder} builder
  * @param {Props} props  Already resolved with {@link resolveProps}.
@@ -630,7 +845,7 @@ export function componentOperations(builder, props, parent, index, taken, parent
   const add = (spec, holder, at, isRoot) => {
     const name = uniqueName(spec.name, used);
     used.add(name);
-    const attrs = isRoot && !parentIsFlex ? { ...spec.attrs, x: 10, y: 10 } : { ...spec.attrs };
+    const attrs = isRoot && !parentIsFlex ? { x: 10, y: 10, ...spec.attrs } : { ...spec.attrs };
     operations.push({ op: 'add', name, tag: spec.tag, parent: holder, index: at, attrs });
     (spec.children ?? []).forEach((child, position) => add(child, name, position, false));
   };
