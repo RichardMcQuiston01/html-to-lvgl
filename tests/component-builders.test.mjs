@@ -20,7 +20,7 @@ const dashboard = () => JSON.parse(readFileSync(join(here, 'golden-editor', 'ir_
 const names = (view) => [view.attrs?.name, ...view.children.flatMap(names)].filter((n) => typeof n === 'string');
 
 test('every builder is for a registry component, and lists the registry\'s props exactly', () => {
-  assert.ok(COMPONENT_BUILDERS.length >= 24);
+  assert.ok(COMPONENT_BUILDERS.length >= 27);
   for (const builder of COMPONENT_BUILDERS) {
     const component = registry.components.find((c) => c.name === builder.name);
     assert.ok(component, `${builder.name} is not in the registry`);
@@ -42,7 +42,7 @@ test('every builder is for a registry component, and lists the registry\'s props
 
 test('builderFor finds a builder by name, and null for the others', () => {
   assert.equal(builderFor('card')?.name, 'card');
-  assert.equal(builderFor('tabs'), null);
+  assert.equal(builderFor('tabs-and-more'), null);
 });
 
 test('resolveProps fills in defaults and refuses a wrong type, an unknown prop or a value outside the choices', () => {
@@ -159,6 +159,22 @@ test('an accordion hides its body until it is expanded, a menu makes a row per i
   assert.equal(resolveProps(picker, { shownMonth: 13 }).ok, false);
 });
 
-test('the builders that are not made yet are left to the converter: tabs, an app bar with tabs, a bottom navigation', () => {
-  for (const name of ['tabs', 'appbar-tabs', 'bottom-navigation']) assert.equal(builderFor(name), null);
+test('tabs: the open tab is marked, kept inside the list, and the bar goes to the side asked for', () => {
+  const tabs = builderFor('tabs');
+  const ops = (given) => componentOperations(tabs, resolveProps(tabs, given).props, null, 0, new Set(), true);
+  const buttons = (given) => ops(given).filter((op) => op.tag === 'lv_button');
+  assert.equal(buttons({}).length, 3);
+  assert.deepEqual(buttons({ active: 1 }).map((op) => 'style_border_side' in op.attrs), [false, true, false]);
+  assert.deepEqual(buttons({ active: 9 }).map((op) => 'style_border_side' in op.attrs), [false, false, true], 'past the end is the last tab');
+  assert.deepEqual(ops({ position: 'bottom' }).filter((op) => op.parent === 'tabs').map((op) => op.name), ['tabs_panel', 'tabs_bar']);
+  assert.equal(ops({ position: 'left' })[0].attrs.flex_flow, 'row');
+  assert.equal(buttons({ position: 'left', active: 0 })[0].attrs.style_border_side, 'right');
+  assert.equal(resolveProps(tabs, { active: 1.5 }).ok, false);
+  const nav = builderFor('bottom-navigation');
+  const icons = componentOperations(nav, resolveProps(nav, { items: 'A, B', active: 1 }).props, null, 0, new Set(), true).filter((op) => op.tag === 'lv_obj' && op.name.startsWith('navigation_icon'));
+  assert.deepEqual(icons.map((op) => op.attrs.style_border_color), ['0x6c757d', '0x1976d2']);
+});
+
+test('every component in the registry has a builder', () => {
+  for (const component of registry.components) assert.ok(builderFor(component.name), `${component.name} has no builder`);
 });
