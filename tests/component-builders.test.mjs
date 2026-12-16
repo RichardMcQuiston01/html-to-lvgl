@@ -20,7 +20,7 @@ const dashboard = () => JSON.parse(readFileSync(join(here, 'golden-editor', 'ir_
 const names = (view) => [view.attrs?.name, ...view.children.flatMap(names)].filter((n) => typeof n === 'string');
 
 test('every builder is for a registry component, and lists the registry\'s props exactly', () => {
-  assert.ok(COMPONENT_BUILDERS.length >= 17);
+  assert.ok(COMPONENT_BUILDERS.length >= 24);
   for (const builder of COMPONENT_BUILDERS) {
     const component = registry.components.find((c) => c.name === builder.name);
     assert.ok(component, `${builder.name} is not in the registry`);
@@ -117,4 +117,48 @@ test('progress drawn as a snapshot: indeterminate is 40% of the range, a value i
   assert.equal(attrsOf({ value: 250 }).value, 100);
   assert.equal(attrsOf({ variant: 'circular', value: 75 }).value, 75);
   assert.equal(componentOperations(progress, resolveProps(progress, { variant: 'circular' }).props, null, 0, new Set(), true)[0].tag, 'lv_arc');
+});
+
+test('an overlay that is not shown is hidden, and one that is shown is not', () => {
+  for (const name of ['snackbar', 'modal', 'drawer', 'menu']) {
+    const builder = builderFor(name);
+    const attrsOf = (open) => componentOperations(builder, resolveProps(builder, { open }).props, null, 0, new Set(), true)[0].attrs;
+    assert.equal(attrsOf(false).hidden, true, `${name} closed`);
+    assert.equal('hidden' in attrsOf(true), false, `${name} open`);
+    assert.equal(attrsOf(true).ignore_layout, true, `${name} floats over the page`);
+  }
+});
+
+test('a modal that does not block the page has no backdrop, and a drawer docks to the edge it is given', () => {
+  const modal = builderFor('modal');
+  const backdrop = (given) => componentOperations(modal, resolveProps(modal, given).props, null, 0, new Set(), true)[0].attrs.style_bg_opa;
+  assert.equal(backdrop({}), 128);
+  assert.equal(backdrop({ modal: false }), 0);
+  const drawer = builderFor('drawer');
+  const edge = (anchor) => componentOperations(drawer, resolveProps(drawer, { anchor }).props, null, 0, new Set(), false)[0].attrs;
+  assert.deepEqual([edge('left').x, edge('left').y, edge('left').height], [0, 0, 240]);
+  assert.deepEqual([edge('right').x, edge('right').width], [104, 216]);
+  assert.deepEqual([edge('bottom').y, edge('bottom').width], [120, 320]);
+});
+
+test('an accordion hides its body until it is expanded, a menu makes a row per item, and a date picker names its month', () => {
+  const accordion = builderFor('accordion');
+  const body = (expanded) => componentOperations(accordion, resolveProps(accordion, { expanded }).props, null, 0, new Set(), true).find((op) => op.name === 'accordion_body').attrs;
+  assert.equal(body(false).hidden, true);
+  assert.equal('hidden' in body(true), false);
+  const menu = builderFor('menu');
+  const rows = componentOperations(menu, resolveProps(menu, { items: 'One, Two' }).props, null, 0, new Set(), true).filter((op) => op.name.startsWith('menu_item') && op.tag === 'lv_obj');
+  assert.equal(rows.length, 2);
+  const picker = builderFor('date-picker');
+  const parts = componentOperations(picker, resolveProps(picker, { shownYear: 2026, shownMonth: 11, selectedDay: 18 }).props, null, 0, new Set(), true);
+  assert.equal(parts.find((op) => op.name === 'picker_title').attrs.text, 'November 2026');
+  assert.equal(parts.find((op) => op.name === 'calendar').attrs.today_day, 18);
+  const bare = componentOperations(picker, resolveProps(picker, { header: false }).props, null, 0, new Set(), true);
+  assert.deepEqual(bare.map((op) => op.name), ['picker', 'calendar']);
+  assert.equal('today_day' in bare[1].attrs, false);
+  assert.equal(resolveProps(picker, { shownMonth: 13 }).ok, false);
+});
+
+test('the builders that are not made yet are left to the converter: tabs, an app bar with tabs, a bottom navigation', () => {
+  for (const name of ['tabs', 'appbar-tabs', 'bottom-navigation']) assert.equal(builderFor(name), null);
 });
