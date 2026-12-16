@@ -2,7 +2,11 @@
 
 ## [Unreleased]
 
-Nothing in the converter or the command line changes: this is all in the editor (`editor/`, which is not published). The only traces in the npm package are three small files under `src/` that the editor imports: two type declarations, `src/sidecar-store.d.mts` and `src/fonts-dir.d.mts`, and a new browser-safe module with its types, `src/component-builders.mjs` and `.d.mts`. Nothing in the converter or the command line imports them. (`src/ir-core.d.mts` also gains the type of `stringifyIr`, which already existed.)
+## [0.14.0] - 2026-12-16
+
+Nothing in the converter or the command line changes: this release is all in the editor (`editor/`, which is not published). The only traces in the npm package are three small files under `src/` that the editor imports: two type declarations, `src/sidecar-store.d.mts` and `src/fonts-dir.d.mts`, and a new browser-safe module with its types, `src/component-builders.mjs` and `.d.mts`. Nothing in the converter or the command line imports them. (`src/ir-core.d.mts` also gains the type of `stringifyIr`, which already existed.) The package's own output is identical to 0.13.0.
+
+**Upgrading:** nothing is required. The editor is not published; build it from this repository (`editor/`).
 
 ### Added
 
