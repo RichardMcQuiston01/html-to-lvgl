@@ -60,6 +60,8 @@ jobs:
           npm run typecheck
           npm test
           npm run build
+          # Relative URLs (it works from any sub-path), a production bundle, and no WebAssembly in this build.
+          node scripts/check-static.mjs --no-wasm
       # The smoke test drives the built editor against the real preview API and
       # the real LVGL render program, built from the shipped sources.
       - name: Build the render program
@@ -118,12 +120,30 @@ jobs:
       # render program is only the reference the test takes box positions from. (This step runs in editor/.)
       - name: Editor browser test on the WebAssembly renderer
         run: |
-          mkdir -p public/wasm
-          cp "$WASM_BUILD/lvgl_preview.js" "$WASM_BUILD/lvgl_preview.wasm" public/wasm/
+          mkdir -p wasm
+          cp "$WASM_BUILD/lvgl_preview.js" "$WASM_BUILD/lvgl_preview.wasm" wasm/
           npm ci
           npm run build
           HTML2LVGL_RENDER_BIN="$GITHUB_WORKSPACE/build-native/render" E2E_ENGINE=wasm npm run e2e
         working-directory: editor
+      # The same build served as a plain static site: from a sub-path, with no preview API and no render
+      # program, the way a file host serves it. First as built above (the editor probes for an API and finds
+      # none), then built for hosting with no preview API at all, which must never ask for one.
+      - name: Editor as a static site (sub-path, no preview API)
+        run: |
+          node scripts/check-static.mjs --expect-wasm
+          node e2e/static.mjs
+          node scripts/build-static.mjs --skip-wasm
+          node e2e/static.mjs --dist dist-static --no-api-requests
+        working-directory: editor
+      # The site as built for hosting, kept for two weeks so it can be tried or deployed without rebuilding LVGL.
+      - name: Keep the static site
+        uses: actions/upload-artifact@v4
+        with:
+          name: editor-static
+          path: editor/dist-static
+          if-no-files-found: error
+          retention-days: 14
       - name: Bundle size (budget 3 MB gzipped, wasm plus glue)
         run: |
           total=$(cat "$WASM_BUILD/lvgl_preview.wasm" "$WASM_BUILD/lvgl_preview.js" | gzip -9 | wc -c)

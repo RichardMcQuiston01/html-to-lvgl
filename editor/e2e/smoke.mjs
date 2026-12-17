@@ -790,6 +790,23 @@ try {
     assert.doesNotMatch(readFileSync(structureSidecarFile, 'utf8'), /"remove"/, 'the undone Delete left no trace');
   });
 
+  await step('Export IR downloads the page with its edits applied: the converter builds it, with no sidecar, into the XML of the page with the sidecar', async () => {
+    const [download] = await Promise.all([page.waitForEvent('download', { timeout: 5000 }), page.getByTestId('export-ir').click()]);
+    assert.equal(download.suggestedFilename(), 'structure.edited.ir.json', 'not <page>.ir.json, which html2lvgl would pair with the old sidecar');
+    const exportDir = join(scratch, 'export-ir');
+    mkdirSync(exportDir, { recursive: true });
+    const exported = join(exportDir, download.suggestedFilename());
+    await download.saveAs(exported);
+    const fromExport = cli(['--from-ir', exported, '-o', join(scratch, 'structure-from-export')]);
+    assert.equal(fromExport.status, 0, fromExport.stderr);
+    assert.equal(fromExport.stderr.trim(), '', 'the converter reports nothing about the exported IR');
+    const xmlHtml = readFileSync(join(scratch, 'structure-from-html', 'structure.xml'), 'utf8');
+    const xmlExport = readFileSync(join(scratch, 'structure-from-export', 'structure.xml'), 'utf8');
+    assert.equal(xmlExport, xmlHtml, 'the exported IR (no sidecar) gives the same XML as the page with the sidecar');
+    assert.match(xmlExport, /name="label"[^>]*text="Hello"/);
+    assert.match(await page.getByTestId('canvas-hint').innerText(), /^Exported structure\.edited\.ir\.json with \d+ edits? applied\.$/);
+  });
+
   await step('reloading restores the whole structure: order, the added widget and its markers', async () => {
     await page.reload(); // the browser does not keep the chosen file, so the editor is back on the example: open the file again
     await canvas.locator('img').waitFor({ timeout: 15000 });
@@ -803,6 +820,27 @@ try {
     assert.match(await editCount(), /^\d+ edits$/);
   });
 
+
+  await step('with a preview API workspace nothing is kept in the browser: the sidecar file is the truth', async () => {
+    const state = await page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          const open = indexedDB.open('html2lvgl-editor');
+          open.onerror = () => resolve({ error: String(open.error) });
+          open.onsuccess = () => {
+            const database = open.result;
+            const transaction = database.transaction(['session'], 'readonly');
+            const count = transaction.objectStore('session').count();
+            transaction.oncomplete = () => {
+              database.close();
+              resolve({ sessions: count.result });
+            };
+          };
+        }),
+    );
+    assert.deepEqual(state, { sessions: 0 }, 'edits were kept in the browser although the workspace saves them');
+    assert.equal(await page.getByTestId('storage-notice').count(), 0);
+  });
 
   await step('a custom font from the --fonts directory is drawn by the picture, pixel for pixel as the native render program draws it', async () => {
     if (fontSource === null) {
@@ -864,6 +902,89 @@ try {
     assert.equal(outcome.width, 320, 'the editor shows the font page');
     assert.equal(outcome.sameAsReference, true, `the editor's picture is not the one the native render program draws with the font (it matches the plain Montserrat picture: ${outcome.sameAsPlain})`);
     assert.equal(outcome.sameAsPlain, false);
+  });
+
+  await step('a component from the palette adds its widgets with the props set, shows in the picture, and taking it back removes every part', async () => {
+    // The page open now is the one-label font page (or, with no font to convert, the page from the steps before; either way nothing is selected).
+    await page.getByTestId('component-bar').locator('summary').click();
+    const shownPixels = () => page.evaluate(async () => {
+      const shown = document.querySelector('[data-testid=canvas] img');
+      if (shown === null) return null;
+      const image = new Image();
+      image.src = shown.currentSrc || shown.src;
+      await image.decode();
+      const surface = document.createElement('canvas');
+      surface.width = image.naturalWidth;
+      surface.height = image.naturalHeight;
+      const context = surface.getContext('2d');
+      context.drawImage(image, 0, 0);
+      let hash = 5381;
+      for (const value of context.getImageData(0, 0, surface.width, surface.height).data) hash = ((hash * 33) ^ value) >>> 0;
+      return hash;
+    });
+    const settled = async (accept) => {
+      let last = null;
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        last = await shownPixels();
+        if (last !== null && accept(last)) return last;
+        await sleep(200);
+      }
+      throw new Error(`the picture never reached the expected state (last hash ${last})`);
+    };
+    const before = await settled(() => true);
+
+    await page.getByTestId('component-kind').selectOption('alert');
+    await page.getByTestId('component-prop-alert-severity').selectOption('error');
+    await page.getByTestId('component-prop-alert-variant').selectOption('filled');
+    await page.getByTestId('component-prop-alert-message').fill('Pump offline');
+    assert.equal(await page.getByTestId('component-placement').innerText(), 'at the end of the page');
+    await page.getByTestId('add-component').click();
+    await page.getByTestId('added-alert').waitFor({ timeout: 2000 });
+    await page.getByTestId('added-alert_message').waitFor({ timeout: 2000 });
+    assert.equal(await page.getByTestId('properties-title').innerText(), 'alert', 'the new component is selected');
+    assert.equal(await page.getByTestId('attr-style_bg_color').inputValue(), '0xd32f2f', 'the filled error alert uses the strong error color');
+    await page.getByTestId('tree-row-alert_message').click();
+    assert.equal(await page.getByTestId('attr-text').inputValue(), 'Pump offline');
+    const withAlert = await settled((hash) => hash !== before);
+
+    // A text field has a check box prop and text props; its parts are the box and the hint, and the error color shows on both.
+    await page.getByTestId('component-kind').selectOption('textfield');
+    await page.getByTestId('component-prop-textfield-helperText').fill('Too short');
+    await page.getByTestId('component-prop-textfield-error').check();
+    await page.getByTestId('add-component').click();
+    await page.getByTestId('added-textfield').waitFor({ timeout: 2000 });
+    await page.getByTestId('added-textfield_input').waitFor({ timeout: 2000 });
+    await page.getByTestId('added-textfield_help').waitFor({ timeout: 2000 });
+    await page.getByTestId('tree-row-textfield_input').click();
+    assert.equal(await page.getByTestId('attr-style_border_color').inputValue(), '0xdc2626', 'the error shows in the box\'s border');
+    await page.getByTestId('tree-row-textfield').click();
+    await page.getByTestId('remove-node').click();
+    assert.equal(await page.getByTestId('tree-row-textfield').count(), 0);
+    assert.equal(await page.getByTestId('tree-row-textfield_input').count(), 0, 'and with it the parts inside');
+
+    // Two of the same kind get their own names; a wrong value is refused in words and adds nothing.
+    await page.getByTestId('component-kind').selectOption('progress');
+    await page.getByTestId('component-prop-progress-min').fill('50');
+    await page.getByTestId('component-prop-progress-max').fill('50');
+    await page.getByTestId('add-component').click();
+    assert.match(await page.getByTestId('component-problem').innerText(), /progress\.max must be more than min \(50\)/);
+    assert.equal(await page.getByTestId('tree-row-progress').count(), 0);
+    await page.getByTestId('component-prop-progress-min').fill('0');
+    await page.getByTestId('component-prop-progress-max').fill('200');
+    await page.getByTestId('component-prop-progress-value').fill('50');
+    await page.getByTestId('add-component').click();
+    await page.getByTestId('added-progress').waitFor({ timeout: 2000 });
+    assert.equal(await page.getByTestId('attr-max_value').inputValue(), '200');
+    await settled((hash) => hash !== withAlert);
+
+    // Taking each back removes the root and every part inside it, and the picture is the one it was.
+    await page.getByTestId('remove-node').click();
+    assert.equal(await page.getByTestId('tree-row-progress').count(), 0);
+    await page.getByTestId('tree-row-alert').click();
+    await page.getByTestId('remove-node').click();
+    assert.equal(await page.getByTestId('tree-row-alert').count(), 0);
+    assert.equal(await page.getByTestId('tree-row-alert_message').count(), 0, 'the message inside the alert goes with it');
+    await settled((hash) => hash === before);
   });
 
   // The invalid-IR step provokes a 422 on purpose, and the browser logs every failed request.

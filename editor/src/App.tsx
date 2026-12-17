@@ -1,17 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AddWidgetBar } from './components/AddWidgetBar';
+import { ComponentBar } from './components/ComponentBar';
 import { CanvasView, type CanvasEditing } from './components/CanvasView';
 import { DiagnosticsPanel, type LabelledFailure } from './components/DiagnosticsPanel';
 import { PropertiesPanel } from './components/PropertiesPanel';
+import { StorageNotice, type StorageNoticeState } from './components/StorageNotice';
 import { Toolbar, type ApiState, type SaveState } from './components/Toolbar';
 import { TreePanel } from './components/TreePanel';
 import { EXAMPLE_FILE_NAME, EXAMPLE_IR } from './example';
 import { checkHealth, fetchFontBytes, fetchFonts, fetchSidecar, saveSidecar } from './lib/api';
+import { builderFor, componentOperations, type Props } from '../../src/component-builders.mjs';
 import { isFlex, layoutInfo, planDrag } from './lib/geometry';
+import { editedIr, editedIrFileName } from './lib/irExport';
 import { canRedo, canUndo, createHistory, pushHistory, redoHistory, undoHistory, type History } from './lib/history';
 import { designSize, parseIrText } from './lib/irFile';
 import { chooseRenderer, createApiRenderer, readEnginePreference, type Renderer } from './lib/renderer';
 import { fontSignature, loadWasmRenderer } from './lib/wasmRenderer';
+import { STORAGE_SCHEMA, openBrowserStore, type BrowserStore } from './lib/browserStore';
+import { downloadText } from './lib/download';
+import { fontsUsed, mergeFonts, missingFonts, readFontFiles } from './lib/fontFiles';
+import { parseSidecarText, sidecarFileName, sidecarToText } from './lib/sidecarFile';
 import { ancestorIds, flattenTree, idsByName, ROOT_ID, visibleRows, type TreeRow } from './lib/irTree';
 import {
   addedNames, addOperations, allNames, effectiveView, insertionPoint, movedNames, planDrop, planStep, positionOf, withAddedWidgets, withOperation, withoutAddedWidget,
@@ -25,6 +33,21 @@ import type { ApiFailure, FontData, IrDocument, RenderResponse, SidecarOverrides
 
 /** Used when an IR's root view has no pixel size. */
 const DEFAULT_SIZE: Size = { width: 320, height: 240 };
+
+/**
+ * Build the editor with `VITE_PREVIEW_API=off` for a static site that has no preview API behind it: the editor then
+ * never asks for one, and previews in the browser only.
+ */
+const PREVIEW_API_OFF: boolean = import.meta.env['VITE_PREVIEW_API'] === 'off';
+
+/** How long after the last change the work is kept in the browser, so typing a value is one write. */
+const KEEP_DELAY_MS = 500;
+
+/** Restoring waits for the preview API's answer about a workspace; it never holds the editor up longer than this. */
+const RESTORE_LIMIT_MS = 4000;
+
+/** Is there a preview API? Decided once, at start; a preview API started later needs a reload. */
+type ApiProbe = 'checking' | 'present' | 'absent';
 
 /** Wait this long after the last edit before rendering, so typing a value is one render. */
 const RENDER_DELAY_MS = 120;
@@ -49,7 +72,8 @@ export function App() {
   const [openCount, setOpenCount] = useState<number>(0);
   const [parseErrors, setParseErrors] = useState<string[]>([]);
   const [render, setRender] = useState<RenderState>({ status: 'idle' });
-  const [apiState, setApiState] = useState<ApiState>('checking');
+  const [apiState, setApiState] = useState<ApiState>(PREVIEW_API_OFF ? 'offline' : 'checking');
+  const [apiProbe, setApiProbe] = useState<ApiProbe>(PREVIEW_API_OFF ? 'absent' : 'checking');
   /** Who draws the picture: LVGL in WebAssembly in this page, or the preview API's render program. Null until chosen. */
   const [renderer, setRenderer] = useState<Renderer | null>(null);
   const [rendererNote, setRendererNote] = useState<string | null>(null);
@@ -60,6 +84,20 @@ export function App() {
   const [fontsFailure, setFontsFailure] = useState<ApiFailure | null>(null);
   /** What the renderer was last given, so an unchanged set of fonts does not cause another render. */
   const givenFonts = useRef<string>('');
+  /** The converted fonts the preview API holds, and the ones opened in this page (the latter win a name both have). */
+  const [apiFonts, setApiFonts] = useState<FontData[]>([]);
+  const [localFonts, setLocalFonts] = useState<FontData[]>([]);
+  /** Font files that were chosen and could not be used, with why. */
+  const [fontFilesFailure, setFontFilesFailure] = useState<ApiFailure | null>(null);
+  /** The sidecar was just downloaded (no workspace to save it in); true until the next edit. */
+  const [downloaded, setDownloaded] = useState<boolean>(false);
+  /** The browser's database, once opened; null when there is none to use (lib/browserStore.ts). */
+  const [store, setStore] = useState<BrowserStore | null>(null);
+  const [storeOpened, setStoreOpened] = useState<boolean>(false);
+  /** The kept page and fonts are put back before anything is drawn, so the first picture is of the right page. */
+  const [restoreState, setRestoreState] = useState<'pending' | 'done'>('pending');
+  const [fontsRestored, setFontsRestored] = useState<boolean>(false);
+  const [storageNotice, setStorageNotice] = useState<StorageNoticeState | null>(null);
   /** The selected widget. A named widget is followed by name, so it stays selected when a move changes its place in the tree. */
   const [selection, setSelection] = useState<{ id: string; name: string | null } | null>(null);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
@@ -110,9 +148,145 @@ export function App() {
     };
   }, []);
 
+  // ---- Keeping work in this browser (lib/browserStore.ts) --------------------------------------------------------
+  // Open the browser's database once. With none to use, everything below simply does nothing and the person is told.
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const opened = await openBrowserStore();
+      if (cancelled) return;
+      setStore(opened);
+      setStoreOpened(true);
+      if (opened === null) setStorageNotice({ kind: 'unavailable' });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Put the opened fonts back. They do not depend on a workspace, so this does not wait for the preview API.
+  useEffect(() => {
+    if (!storeOpened) return undefined;
+    if (store === null) {
+      setFontsRestored(true);
+      return undefined;
+    }
+    let cancelled = false;
+    void (async () => {
+      const kept = await store.loadFonts();
+      if (cancelled) return;
+      if (kept.ok) {
+        if (kept.value.length > 0) setLocalFonts((current) => mergeFonts(kept.value, current));
+      } else {
+        setStorageNotice({ kind: 'discarded', message: `Fonts kept in this browser could not be read (${kept.message}).` });
+      }
+      setFontsRestored(true);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [storeOpened, store]);
+
+  // Put the page and its edits back, but only where there is no workspace: with one, the sidecar file is the truth and
+  // the preview API's answer replaces what is here. So this waits until it is known whether there is a workspace.
+  useEffect(() => {
+    if (!storeOpened || restoreState !== 'pending' || workspace === 'unknown') return undefined;
+    if (store === null || workspace === 'on') {
+      setRestoreState('done');
+      return undefined;
+    }
+    let cancelled = false;
+    void (async () => {
+      const kept = await store.loadSession();
+      if (cancelled) return;
+      if (!kept.ok) {
+        setStorageNotice({ kind: 'discarded', message: `Work kept in this browser could not be restored (${kept.message}), so it was thrown away.` });
+        void store.clearSession();
+      } else if (kept.value !== null) {
+        setIr(kept.value.ir);
+        setFileName(kept.value.fileName);
+        setOpenCount((count) => count + 1);
+        setHistory(createHistory(kept.value.sidecar));
+        setSavedSidecar(kept.value.savedSidecar);
+        setStorageNotice({ kind: 'restored', fileName: kept.value.fileName, edits: countEdits(kept.value.sidecar) });
+      }
+      setRestoreState('done');
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [storeOpened, store, restoreState, workspace]);
+
+  // Never wait for a preview API that does not give a clear answer: draw after a while whatever happened.
+  useEffect(() => {
+    const timer = setTimeout(() => setRestoreState('done'), RESTORE_LIMIT_MS);
+    return () => clearTimeout(timer);
+  }, []);
+
+  // Keep the page and its edits, a moment after the last change. Nothing worth keeping (the example, untouched) forgets it.
+  const keepWork = store !== null && workspace === 'off' && restoreState === 'done';
+  const keepSession = useCallback(async (): Promise<void> => {
+    if (store === null) return;
+    const nothingToKeep = fileName === EXAMPLE_FILE_NAME && countEdits(sidecar) === 0 && countEdits(savedSidecar) === 0;
+    const result = nothingToKeep ? await store.clearSession() : await store.saveSession({ schema: STORAGE_SCHEMA, fileName, ir, sidecar, savedSidecar, savedAt: Date.now() });
+    setStorageNotice((current) =>
+      result.ok ? (current?.kind === 'problem' ? null : current) : { kind: 'problem', message: `Your work could not be kept in this browser: ${result.message}` },
+    );
+  }, [store, ir, fileName, sidecar, savedSidecar]);
+  useEffect(() => {
+    if (!keepWork) return undefined;
+    const timer = setTimeout(() => void keepSession(), KEEP_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [keepWork, keepSession]);
+
+  // A tab that is closing or going away gets what is pending written now, without the wait.
+  const keepNow = useRef<() => Promise<void>>(() => Promise.resolve());
+  keepNow.current = keepWork ? keepSession : () => Promise.resolve();
+  useEffect(() => {
+    const flush = (): void => void keepNow.current();
+    const flushWhenHidden = (): void => {
+      if (document.visibilityState === 'hidden') flush();
+    };
+    window.addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', flushWhenHidden);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      document.removeEventListener('visibilitychange', flushWhenHidden);
+    };
+  }, []);
+
+  // Keep the opened fonts, after the kept ones were put back (so an empty list does not wipe them first).
+  useEffect(() => {
+    if (store === null || !fontsRestored) return;
+    void store.saveFonts(localFonts).then((result) => {
+      if (!result.ok) setStorageNotice({ kind: 'problem', message: `Your fonts could not be kept in this browser: ${result.message}` });
+    });
+  }, [store, fontsRestored, localFonts]);
+
+  // The fonts the renderer is given. Given before the render effect below runs, in the same pass, so a render
+  // always sees them; redrawn only when a font was added, changed or removed (compared by content, not size).
+  const fonts = useMemo(() => mergeFonts(apiFonts, localFonts), [apiFonts, localFonts]);
+  /** Nothing is drawn until what was kept has been put back. */
+  const restoring = restoreState === 'pending' || !fontsRestored;
+  useEffect(() => {
+    if (renderer === null || renderer.setFonts === undefined) return;
+    renderer.setFonts(fonts);
+    const signature = fonts.map((font) => `${font.key}=${fontSignature(font.data)}`).join('|');
+    if (signature !== givenFonts.current) {
+      givenFonts.current = signature;
+      setFontsVersion((version) => version + 1);
+    }
+  }, [renderer, fonts]);
+
+  // Fonts the page names that nothing has loaded: LVGL draws those in its default font, so say which to open.
+  const missing = useMemo(
+    () => (renderer?.engine === 'wasm' && rendererUsable ? missingFonts(fontsUsed(viewTree, sidecar), fonts.map((font) => font.key)) : []),
+    [renderer, rendererUsable, viewTree, sidecar, fonts],
+  );
+
   // Render whenever the IR or the edits change. A newer request cancels the one in flight.
   useEffect(() => {
-    if (renderer === null) return undefined;
+    if (renderer === null || restoring) return undefined;
     const controller = new AbortController();
     const timer = setTimeout(() => {
       setRender((current) => ({
@@ -131,13 +305,13 @@ export function App() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [ir, sidecar, renderer, fontsVersion]);
+  }, [ir, sidecar, renderer, fontsVersion, restoring]);
 
   // The converted fonts a page may use come from the preview API's --fonts directory. A renderer that runs in
   // the page has to be given them; the API's own render program reads that directory itself. Read again when a
   // page is opened, so a font converted since shows up.
   useEffect(() => {
-    if (renderer === null || renderer.setFonts === undefined) return undefined;
+    if (renderer === null || renderer.setFonts === undefined || apiProbe !== 'present') return undefined;
     const controller = new AbortController();
     void (async () => {
       const listed = await fetchFonts({ signal: controller.signal });
@@ -158,30 +332,32 @@ export function App() {
         loaded.push({ key: info.key, data: bytes.value });
       }
       setFontsFailure(null);
-      renderer.setFonts?.(loaded);
-      // Redraw only when a font was added, changed or removed (by content, not size).
-      const signature = loaded.map((font) => `${font.key}=${fontSignature(font.data)}`).join('|');
-      if (signature !== givenFonts.current) {
-        givenFonts.current = signature;
-        setFontsVersion((version) => version + 1);
-      }
+      setApiFonts(loaded);
     })();
     return () => controller.abort();
-  }, [renderer, ir, openCount]);
+  }, [renderer, ir, openCount, apiProbe]);
 
   // Is the preview API there at all? (A render failure above also updates this.)
   useEffect(() => {
+    if (PREVIEW_API_OFF) return undefined;
     const controller = new AbortController();
     void (async () => {
       const result = await checkHealth({ signal: controller.signal });
       if (controller.signal.aborted) return;
       setApiState(result.ok ? 'online' : 'offline');
+      setApiProbe(result.ok ? 'present' : 'absent');
     })();
     return () => controller.abort();
   }, []);
 
-  // Load the page's saved sidecar when a page is opened.
+  // Load the page's saved sidecar when a page is opened. With no preview API there is nowhere to save, which is
+  // not an error (a static site): Save says why, and nothing is requested.
   useEffect(() => {
+    if (apiProbe === 'checking') return undefined;
+    if (apiProbe === 'absent') {
+      setWorkspace('off');
+      return undefined;
+    }
     const controller = new AbortController();
     void (async () => {
       const result = await fetchSidecar(ir.name, { signal: controller.signal });
@@ -200,17 +376,17 @@ export function App() {
       }
     })();
     return () => controller.abort();
-  }, [ir, openCount]);
+  }, [ir, openCount, apiProbe]);
 
-  // Closing the tab with unsaved edits asks first.
+  // Closing the tab with unsaved edits asks first, unless this browser is keeping them (they are there next visit).
   useEffect(() => {
-    if (!dirty) return undefined;
+    if (!dirty || keepWork) return undefined;
     const warn = (event: BeforeUnloadEvent): void => {
       event.preventDefault();
     };
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [dirty]);
+  }, [dirty, keepWork]);
 
   const edit = useCallback((change: (current: SidecarOverrides) => SidecarOverrides) => {
     setHistory((current) => pushHistory(current, change(current.present), sidecarsEqual));
@@ -306,6 +482,22 @@ export function App() {
     [viewTree, selectedName, edit],
   );
 
+  /** Add a component (several widgets) where a widget would go. Returns why it could not be added, or null. */
+  const addComponent = useCallback(
+    (componentName: string, props: Props): string | null => {
+      const builder = builderFor(componentName);
+      if (builder === null) return `There is no builder for ${componentName}.`;
+      const point = insertionPoint(viewTree, selectedName);
+      if (point === null) return 'There is nowhere to add a component here: its parent has no name.';
+      const operations = componentOperations(builder, props, point.parent, point.index, allNames(viewTree), isFlex(point.parentNode));
+      setHint(null);
+      edit((current) => withAddedWidgets(current, operations));
+      setSelection({ id: '', name: operations[0]!.name });
+      return null;
+    },
+    [viewTree, selectedName, edit],
+  );
+
   const onResetAttr = useCallback((nodeName: string, key: string) => edit((current) => withoutAttr(current, nodeName, key)), [edit]);
   /** Remove a widget: one added in the editor is taken back; an original one is marked removed in the sidecar. */
   const onRemoveNode = useCallback(
@@ -332,8 +524,68 @@ export function App() {
   }, []);
   const revert = useCallback(() => edit(() => savedSidecar), [edit, savedSidecar]);
 
+  /** Open a sidecar file: its edits replace the current ones, as one step that Undo takes back. */
+  const onOpenSidecar = useCallback(async (file: File) => {
+    const parsed = parseSidecarText(await file.text(), file.name);
+    if (!parsed.ok) {
+      setLoadFailure({ code: 'invalid_sidecar', message: parsed.message, errors: parsed.errors, status: 0 });
+      return;
+    }
+    setLoadFailure(null);
+    setHistory((current) => pushHistory(current, parsed.sidecar, sidecarsEqual));
+    setSavedSidecar(parsed.sidecar);
+    setDownloaded(false);
+  }, []);
+
+  /** Open converted fonts (`<key>.bin`). Files that cannot be fonts are listed with why and the rest are used. */
+  const onOpenFonts = useCallback(async (files: File[]) => {
+    const result = await readFontFiles(files);
+    setLocalFonts((current) => mergeFonts(current, result.fonts));
+    setFontFilesFailure(
+      result.skipped.length === 0
+        ? null
+        : {
+            code: 'font_files_skipped',
+            message: `${result.skipped.length} font file${result.skipped.length === 1 ? ' was' : 's were'} not loaded`,
+            errors: result.skipped.map((item) => `${item.name}: ${item.reason}`),
+            status: 0,
+          },
+    );
+  }, []);
+
+  const onClearFonts = useCallback(() => {
+    setLocalFonts([]);
+    setFontFilesFailure(null);
+  }, []);
+
+  // With no workspace there is no file to save to, so the edits go to the person as a download (Ctrl+S does it too).
+  const downloadSidecar = useCallback(() => {
+    downloadText(sidecarFileName(ir.name), sidecarToText(sidecar));
+    setSavedSidecar(sidecar);
+    setDownloaded(true);
+  }, [ir.name, sidecar]);
+
+  // The page with the edits applied, as an IR file that needs no sidecar. The page's own files are not touched.
+  const exportIr = useCallback(() => {
+    const result = editedIr(ir, sidecar);
+    if (!result.ok) {
+      setHint(`Could not export the IR: ${result.message}${result.errors.length > 0 ? ` (${result.errors.join('; ')})` : ''}`);
+      return;
+    }
+    downloadText(editedIrFileName(ir.name), result.text);
+    setHint(
+      result.skipped.length > 0
+        ? `Exported the IR, but ${result.skipped.length} edit${result.skipped.length === 1 ? '' : 's'} could not be applied and ${result.skipped.length === 1 ? 'was' : 'were'} left out: ${result.skipped.join(' ')}`
+        : `Exported ${editedIrFileName(ir.name)} with ${result.edits === 0 ? 'no edits' : `${result.edits} edit${result.edits === 1 ? '' : 's'} applied`}.`,
+    );
+  }, [ir, sidecar]);
+
   const save = useCallback(async () => {
-    if (workspace === 'off' || !dirty) return;
+    if (workspace === 'off') {
+      if (countEdits(sidecar) > 0) downloadSidecar();
+      return;
+    }
+    if (!dirty) return;
     setSaving('saving');
     setSaveFailure(null);
     const toSave = sidecar;
@@ -347,7 +599,7 @@ export function App() {
     setSaving('idle');
     if (result.failure.code === 'workspace_not_configured') setWorkspace('off');
     else setSaveFailure(result.failure);
-  }, [workspace, dirty, sidecar, ir.name]);
+  }, [workspace, dirty, sidecar, ir.name, downloadSidecar]);
 
   const response = render.status === 'ready' ? render.response : render.status === 'loading' ? render.previous : null;
   const selectedBox = response?.boxes?.find((box) => box.name === selectedName) ?? null;
@@ -418,9 +670,10 @@ export function App() {
   }, [save, undo, redo, editing, selectedName, selectedRow, removedIds, onRemoveNode, onStep]);
 
   const openIr = useCallback(
-    (next: IrDocument, name: string) => {
+    (next: IrDocument, name: string, force: boolean = false) => {
       const unsaved = countDifferences(sidecar, savedSidecar);
-      if (dirty && !window.confirm(`Discard ${unsaved} unsaved edit${unsaved === 1 ? '' : 's'} to ${fileName}?`)) return;
+      if (!force && dirty && !window.confirm(`Discard ${unsaved} unsaved edit${unsaved === 1 ? '' : 's'} to ${fileName}?`)) return;
+      setStorageNotice((current) => (current?.kind === 'restored' ? null : current)); // it is about the page that is being replaced
       setIr(next);
       setOpenCount((count) => count + 1);
       setFileName(name);
@@ -430,11 +683,15 @@ export function App() {
       setHistory(createHistory(emptySidecar()));
       setSavedSidecar(emptySidecar());
       setSaving('idle');
+      setDownloaded(false);
       setLoadFailure(null);
       setSaveFailure(null);
     },
     [dirty, sidecar, savedSidecar, fileName],
   );
+
+  /** Forget the restored page and its edits and open the example (the person asked; no second question). */
+  const startFresh = useCallback(() => openIr(EXAMPLE_IR, EXAMPLE_FILE_NAME, true), [openIr]);
 
   const onOpenFile = useCallback(
     async (file: File) => {
@@ -470,7 +727,14 @@ export function App() {
   }, []);
 
   // Skipped structure operations, found here as soon as the sidecar changes and again by the converter in the render: shown once.
-  const diagnostics = [...structure.problems.map((message) => ({ level: 'warning' as const, message })), ...(response?.diagnostics ?? [])].filter(
+  const missingFontsWarning =
+    missing.length === 0
+      ? []
+      : [{
+          level: 'warning' as const,
+          message: `This page uses ${missing.length === 1 ? 'a font' : 'fonts'} that ${missing.length === 1 ? 'is' : 'are'} not loaded, so LVGL draws ${missing.length === 1 ? 'it' : 'them'} in its default font: ${missing.join(', ')}. Open ${missing.length === 1 ? 'its .bin file' : 'their .bin files'} with "Open fonts…"${apiProbe === 'present' ? ", or put them in the preview API's --fonts directory" : ''}.`,
+        }];
+  const diagnostics = [...structure.problems.map((message) => ({ level: 'warning' as const, message })), ...missingFontsWarning, ...(response?.diagnostics ?? [])].filter(
     (item, position, all) => all.findIndex((other) => other.level === item.level && other.message === item.message) === position,
   );
   const failures: LabelledFailure[] = [
@@ -478,7 +742,17 @@ export function App() {
     ...(loadFailure !== null ? [{ kind: 'load' as const, failure: loadFailure }] : []),
     ...(saveFailure !== null ? [{ kind: 'save' as const, failure: saveFailure }] : []),
     ...(fontsFailure !== null ? [{ kind: 'fonts' as const, failure: fontsFailure }] : []),
+    ...(fontFilesFailure !== null ? [{ kind: 'fonts' as const, failure: fontFilesFailure }] : []),
   ];
+  // Fonts opened in the page are drawn by the WebAssembly renderer; the preview API's render program reads its own directory.
+  const fontsDisabledReason: string | null =
+    renderer === null
+      ? 'The renderer is still loading'
+      : renderer.setFonts === undefined
+        ? "This editor is drawing with the preview API's render program, which reads fonts from its --fonts directory; fonts opened here are for the WebAssembly renderer"
+        : !rendererUsable
+          ? 'The WebAssembly renderer could not be loaded'
+          : null;
   const saveState: SaveState = workspace === 'off' ? 'off' : saving === 'saving' ? 'saving' : saving === 'saved' ? 'saved' : 'idle';
 
   return (
@@ -498,14 +772,25 @@ export function App() {
         onUndo={undo}
         onRedo={redo}
         onSave={() => void save()}
+        onExportIr={exportIr}
+        downloaded={downloaded && !dirty}
+        onOpenSidecar={(file) => void onOpenSidecar(file)}
+        fontKeys={localFonts.map((font) => font.key)}
+        fontsDisabledReason={fontsDisabledReason}
+        onOpenFonts={(files) => void onOpenFonts(files)}
+        onClearFonts={onClearFonts}
         onRevert={revert}
         onOpenFile={(file) => void onOpenFile(file)}
         onLoadExample={() => openIr(EXAMPLE_IR, EXAMPLE_FILE_NAME)}
         onZoomChange={setZoom}
       />
+      {storageNotice !== null && !(storageNotice.kind === 'unavailable' && workspace !== 'off') && (
+        <StorageNotice notice={storageNotice} onStartFresh={startFresh} onDismiss={() => setStorageNotice(null)} />
+      )}
       <main className="grid min-h-0 flex-1 grid-cols-[18rem_1fr_22rem]">
         <aside className="flex min-h-0 flex-col border-r border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
           <AddWidgetBar placement={placement} onAdd={addWidget} />
+          <ComponentBar placement={placement} onAdd={addComponent} />
           <div className="min-h-0 flex-1">
             <TreePanel
               rows={shownRows}
