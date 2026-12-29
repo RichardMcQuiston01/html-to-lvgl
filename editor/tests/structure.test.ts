@@ -302,6 +302,17 @@ describe('adding widgets', () => {
     expect(insertionPoint(view, 'tabs', 'lv_tabview-tab')).toMatchObject({ parent: 'tabs', index: 2 });
   });
 
+  it('a tab button cannot move before a tab page, by step or by drop', () => {
+    const view = node('view', null, [
+      node('lv_tabview', 'tabs', [node('lv_tabview-tab', 'one'), node('lv_tabview-tab_button', 'b1'), node('lv_tabview-tab_button', 'b2')]),
+    ]);
+    const up = planStep(view, 'b1', 'up');
+    expect(!up.ok && up.reason).toMatch(/after every tab page/);
+    expect(planStep(view, 'b2', 'up')).toMatchObject({ ok: true, index: 1 });
+    const down = planStep(view, 'one', 'down');
+    expect(!down.ok && down.reason).toMatch(/before every tab button/);
+  });
+
   it('there is nowhere to put a widget next to a widget whose parent has no name', () => {
     const view = node('view', null, [node('lv_obj', null, [node('lv_label', 'x')])]);
     expect(insertionPoint(view, 'x')).toBeNull();

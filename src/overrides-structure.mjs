@@ -70,6 +70,30 @@ export function whyNotHold(parentTag, childTag) {
   return parentTag === 'lv_tabview' ? `a ${parentTag} holds only its own parts (${Object.keys(PART_PARENTS).join(', ')}), not ${childTag}` : null;
 }
 
+/**
+ * Why a part cannot sit at `index` among a tab view's `siblings` (its children
+ * without the widget being placed), or null. Every tab page comes before every
+ * tab button: the C and MicroPython output gets a button by its index when it
+ * reaches the button, so the page that makes it has to exist by then.
+ *
+ * @param {string} parentTag
+ * @param {string} childTag
+ * @param {{ tag: string }[]} siblings
+ * @param {number} index
+ * @returns {string | null}
+ */
+export function whyBadOrder(parentTag, childTag, siblings, index) {
+  if (parentTag !== 'lv_tabview') return null;
+  const at = Math.min(index, siblings.length);
+  if (childTag === 'lv_tabview-tab_button' && siblings.slice(at).some((c) => c.tag === 'lv_tabview-tab')) {
+    return 'a tab button has to come after every tab page, because the page makes the button';
+  }
+  if (childTag === 'lv_tabview-tab' && siblings.slice(0, at).some((c) => c.tag === 'lv_tabview-tab_button')) {
+    return 'a tab page has to come before every tab button, because the page makes the button';
+  }
+  return null;
+}
+
 /** Can a widget with `childTag` go inside one with `parentTag`? */
 export const canHold = (parentTag, childTag) => whyNotHold(parentTag, childTag) === null;
 
@@ -182,6 +206,8 @@ export function applyStructure(view, structure, { diagnostics = null, file } = {
       if (!acceptsChildren(target.node.tag)) return skip(op, index, `${op.parent ?? 'the page'} is a ${target.node.tag}, which cannot hold other widgets`);
       const addProblem = whyNotHold(target.node.tag, op.tag);
       if (addProblem !== null) return skip(op, index, `${op.name} cannot go in ${op.parent ?? 'the page'}: ${addProblem}`);
+      const addOrder = whyBadOrder(target.node.tag, op.tag, target.node.children, op.index);
+      if (addOrder !== null) return skip(op, index, `${op.name} cannot go at index ${op.index} of ${op.parent}: ${addOrder}`);
       const attrs = { name: op.name };
       for (const [key, v] of Object.entries(op.attrs ?? {})) attrs[key] = typeof v === 'boolean' ? String(v) : v;
       const children = target.node.children;
@@ -197,6 +223,9 @@ export function applyStructure(view, structure, { diagnostics = null, file } = {
     if (!acceptsChildren(target.node.tag)) return skip(op, index, `${op.parent ?? 'the page'} is a ${target.node.tag}, which cannot hold other widgets`);
     const moveProblem = whyNotHold(target.node.tag, moving.node.tag);
     if (moveProblem !== null) return skip(op, index, `${op.name} cannot go in ${op.parent ?? 'the page'}: ${moveProblem}`);
+    const rest = target.node.children.filter((c) => c !== moving.node);
+    const moveOrder = whyBadOrder(target.node.tag, moving.node.tag, rest, op.index);
+    if (moveOrder !== null) return skip(op, index, `${op.name} cannot go at index ${op.index} of ${op.parent}: ${moveOrder}`);
     moving.siblings.splice(moving.position, 1);
     const children = target.node.children;
     children.splice(Math.min(op.index, children.length), 0, moving.node);

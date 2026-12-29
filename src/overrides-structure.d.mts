@@ -38,6 +38,7 @@ export const PART_PARENTS: Readonly<Record<string, string>>;
 export function acceptsChildren(tag: string): boolean;
 export function isPartTag(tag: string): boolean;
 export function whyNotHold(parentTag: string, childTag: string): string | null;
+export function whyBadOrder(parentTag: string, childTag: string, siblings: readonly { tag: string }[], index: number): string | null;
 export function canHold(parentTag: string, childTag: string): boolean;
 export function validateStructure(structure: unknown): string[];
 export function applyStructure(view: StructureNode, structure: readonly StructureOp[], options?: { diagnostics?: DiagnosticsSink | null; file?: string }): StructureNode;

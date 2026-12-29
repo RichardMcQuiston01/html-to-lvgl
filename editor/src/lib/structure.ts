@@ -1,4 +1,4 @@
-import { acceptsChildren, applyStructure, canHold, whyNotHold, type StructureNode } from '../../../src/overrides-structure.mjs';
+import { acceptsChildren, applyStructure, canHold, whyBadOrder, whyNotHold, type StructureNode } from '../../../src/overrides-structure.mjs';
 import { nodeName } from './irTree';
 import { withStructure } from './sidecar';
 import type { IrNode, SidecarOverrides, StructureOperation } from './types';
@@ -161,6 +161,8 @@ function checkTarget(view: IrNode, name: string, parentNode: IrNode, parentName:
   if (!acceptsChildren(parentNode.tag)) return { ok: false, reason: `${parentName ?? 'the page'} is a ${parentNode.tag}, which cannot hold other widgets` };
   const why = whyNotHold(parentNode.tag, moving.tag);
   if (why !== null) return { ok: false, reason: `${name} cannot go in ${parentName ?? 'the page'}: ${why}` };
+  const order = whyBadOrder(parentNode.tag, moving.tag, parentNode.children.filter((c) => c !== moving), index);
+  if (order !== null) return { ok: false, reason: `${name} cannot go there: ${order}` };
   return { ok: true, parent: parentName, index, unchanged: current.parent === parentNode && current.index === index };
 }
 
@@ -207,9 +209,13 @@ export function planStep(view: IrNode, name: string, step: Step): MovePlan {
   if (parentName === undefined) return { ok: false, reason: 'its parent has no name, so a move cannot be saved (give the parent a data-lv-name)' };
   switch (step) {
     case 'up':
-      return index === 0 ? { ok: false, reason: 'already first' } : { ok: true, parent: parentName, index: index - 1, unchanged: false };
-    case 'down':
-      return index === parent.children.length - 1 ? { ok: false, reason: 'already last' } : { ok: true, parent: parentName, index: index + 1, unchanged: false };
+    case 'down': {
+      const target = step === 'up' ? index - 1 : index + 1;
+      if (target < 0) return { ok: false, reason: 'already first' };
+      if (target >= parent.children.length) return { ok: false, reason: 'already last' };
+      const order = whyBadOrder(parent.tag, parent.children[index]!.tag, parent.children.filter((_, i) => i !== index), target);
+      return order === null ? { ok: true, parent: parentName, index: target, unchanged: false } : { ok: false, reason: `it cannot go there: ${order}` };
+    }
     case 'out': {
       if (parentName === null) return { ok: false, reason: 'already directly on the page' };
       const holder = positionOf(view, parentName);

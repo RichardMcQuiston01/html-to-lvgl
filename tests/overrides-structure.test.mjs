@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { applyStructure, validateStructure, acceptsChildren, canHold, whyNotHold, isPartTag, CONTAINER_TAGS, TAG_PATTERN } from '../src/overrides-structure.mjs';
+import { applyStructure, validateStructure, acceptsChildren, canHold, whyBadOrder, whyNotHold, isPartTag, CONTAINER_TAGS, TAG_PATTERN } from '../src/overrides-structure.mjs';
 import { applyOverrides, validateOverrides, requiredVersion, loadOverrides } from '../src/overrides.mjs';
 import { createDiagnostics } from '../src/diagnostics.mjs';
 import { readIrFile, emitFromIr } from '../src/ir.mjs';
@@ -150,6 +150,26 @@ test('moving a part out of its tab view, or a widget into one, is skipped', () =
   assert.match(diagnostics.list[1].message, /note cannot go in tv: a lv_tabview holds only its own parts/);
   assert.deepEqual(after.children.map((c) => c.attrs.name), ['box', 'tv']);
   assert.equal(after.children[1].children[0].children[0].attrs.name, 'note');
+});
+
+test('tab pages stay before tab buttons, so the output makes a page before it asks for its button', () => {
+  const tabview = { tag: 'lv_tabview', attrs: { name: 'tv' }, children: [
+    { tag: 'lv_tabview-tab_bar', attrs: { name: 'bar' }, children: [] },
+    { tag: 'lv_tabview-tab', attrs: { name: 'page' }, children: [] },
+    { tag: 'lv_tabview-tab_button', attrs: { name: 'btn' }, children: [] },
+  ] };
+  const view = { tag: 'view', attrs: {}, children: [tabview] };
+  const diagnostics = { list: [], add(d) { this.list.push(d); } };
+  const after = applyStructure(view, [
+    { op: 'move', name: 'btn', parent: 'tv', index: 0 },
+    { op: 'add', name: 'late', tag: 'lv_tabview-tab', parent: 'tv', index: 99, attrs: {} },
+    { op: 'add', name: 'early', tag: 'lv_tabview-tab_button', parent: 'tv', index: 0, attrs: {} },
+    { op: 'add', name: 'page2', tag: 'lv_tabview-tab', parent: 'tv', index: 2, attrs: {} },
+    { op: 'move', name: 'bar', parent: 'tv', index: 99 },
+  ], { diagnostics });
+  assert.equal(diagnostics.list.length, 3);
+  assert.deepEqual(after.children[0].children.map((c) => c.attrs.name), ['page', 'page2', 'btn', 'bar']);
+  assert.equal(whyBadOrder('lv_obj', 'lv_tabview-tab_button', [{ tag: 'lv_tabview-tab' }], 0), null);
 });
 
 /* ------------------------------------------------------------------- apply */
