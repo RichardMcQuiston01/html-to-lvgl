@@ -1,4 +1,4 @@
-import { acceptsChildren, applyStructure, type StructureNode } from '../../../src/overrides-structure.mjs';
+import { acceptsChildren, applyStructure, canHold, whyNotHold, type StructureNode } from '../../../src/overrides-structure.mjs';
 import { nodeName } from './irTree';
 import { withStructure } from './sidecar';
 import type { IrNode, SidecarOverrides, StructureOperation } from './types';
@@ -159,6 +159,8 @@ function checkTarget(view: IrNode, name: string, parentNode: IrNode, parentName:
   if (parentName === undefined) return { ok: false, reason: 'that widget has no name, so a move into it cannot be saved (give it a data-lv-name)' };
   if (parentNode === moving || containsName(moving, parentName ?? '\u0000')) return { ok: false, reason: `${parentName ?? 'the page'} is inside ${name}, so ${name} cannot go there` };
   if (!acceptsChildren(parentNode.tag)) return { ok: false, reason: `${parentName ?? 'the page'} is a ${parentNode.tag}, which cannot hold other widgets` };
+  const why = whyNotHold(parentNode.tag, moving.tag);
+  if (why !== null) return { ok: false, reason: `${name} cannot go in ${parentName ?? 'the page'}: ${why}` };
   return { ok: true, parent: parentName, index, unchanged: current.parent === parentNode && current.index === index };
 }
 
@@ -244,14 +246,24 @@ export function addOperations(kind: WidgetKind, parent: string | null, index: nu
   return operations;
 }
 
-/** Where a new widget goes when `selected` is selected: inside it if it can hold widgets, else right after it. */
-export function insertionPoint(view: IrNode, selectedName: string | null): { parent: string | null; parentNode: IrNode; index: number } | null {
+/**
+ * Where a new widget goes when `selected` is selected: inside it if it can hold
+ * a widget with tag `childTag`, else right after it, else after the nearest
+ * holder around it that can (a tab view takes only its own parts, so a widget
+ * added with a tab page selected goes after the whole tab view).
+ */
+export function insertionPoint(view: IrNode, selectedName: string | null, childTag = 'lv_obj'): { parent: string | null; parentNode: IrNode; index: number } | null {
   if (selectedName !== null) {
     const holder = findByName(view, selectedName);
-    if (holder !== null && acceptsChildren(holder.tag)) return { parent: selectedName, parentNode: holder, index: holder.children.length };
-    const position = positionOf(view, selectedName);
-    if (position !== null && position.parentName !== undefined) return { parent: position.parentName, parentNode: position.parent, index: position.index + 1 };
-    if (position !== null) return null; // the parent has no name: nothing can be added next to it
+    if (holder !== null && canHold(holder.tag, childTag)) return { parent: selectedName, parentNode: holder, index: holder.children.length };
+    let name: string | null = selectedName;
+    while (name !== null) {
+      const position = positionOf(view, name);
+      if (position === null) break;
+      if (position.parentName === undefined) return null; // the parent has no name: nothing can be added next to it
+      if (position.parentName === null || canHold(position.parent.tag, childTag)) return { parent: position.parentName, parentNode: position.parent, index: position.index + 1 };
+      name = position.parentName;
+    }
   }
   return { parent: null, parentNode: view, index: view.children.length };
 }

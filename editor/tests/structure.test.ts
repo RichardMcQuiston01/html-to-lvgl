@@ -291,6 +291,17 @@ describe('adding widgets', () => {
     expect(insertionPoint(view, null)).toMatchObject({ parent: null, index: 4 });
   });
 
+  it('a tab view takes only its own parts, so a widget goes after it, never inside it or among its pages', () => {
+    const view = node('view', null, [
+      node('lv_tabview', 'tabs', [node('lv_tabview-tab_bar', 'bar'), node('lv_tabview-tab', 'one', [node('lv_label', 'text')])]),
+    ]);
+    expect(insertionPoint(view, 'tabs')).toMatchObject({ parent: null, index: 1 });
+    expect(insertionPoint(view, 'bar')).toMatchObject({ parent: null, index: 1 }); // not next to the bar, inside the tab view
+    expect(insertionPoint(view, 'one')).toMatchObject({ parent: 'one', index: 1 }); // a page holds ordinary widgets
+    expect(insertionPoint(view, 'text')).toMatchObject({ parent: 'one', index: 1 });
+    expect(insertionPoint(view, 'tabs', 'lv_tabview-tab')).toMatchObject({ parent: 'tabs', index: 2 });
+  });
+
   it('there is nowhere to put a widget next to a widget whose parent has no name', () => {
     const view = node('view', null, [node('lv_obj', null, [node('lv_label', 'x')])]);
     expect(insertionPoint(view, 'x')).toBeNull();

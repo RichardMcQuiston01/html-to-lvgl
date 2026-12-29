@@ -8,8 +8,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { COMPONENT_BUILDERS, builderFor, componentOperations, resolveProps } from '../src/component-builders.mjs';
-import { validateStructure } from '../src/overrides-structure.mjs';
+import { COMPONENT_BUILDERS, builderFor, componentOperations, resolveProps, rootTagOf } from '../src/component-builders.mjs';
+import { validateStructure, canHold } from '../src/overrides-structure.mjs';
 import { applyOverrides, validateOverrides } from '../src/overrides-core.mjs';
 import { emitFromIr, validateIr } from '../src/ir-core.mjs';
 import { createDiagnostics } from '../src/diagnostics.mjs';
@@ -159,20 +159,57 @@ test('an accordion hides its body until it is expanded, a menu makes a row per i
   assert.equal(resolveProps(picker, { shownMonth: 13 }).ok, false);
 });
 
-test('tabs: the open tab is marked, kept inside the list, and the bar goes to the side asked for', () => {
+test('tabs and bottom navigation are a native tab view: the bar, a page per tab, then a button per tab', () => {
   const tabs = builderFor('tabs');
   const ops = (given) => componentOperations(tabs, resolveProps(tabs, given).props, null, 0, new Set(), true);
-  const buttons = (given) => ops(given).filter((op) => op.tag === 'lv_button');
-  assert.equal(buttons({}).length, 3);
-  assert.deepEqual(buttons({ active: 1 }).map((op) => 'style_border_side' in op.attrs), [false, true, false]);
-  assert.deepEqual(buttons({ active: 9 }).map((op) => 'style_border_side' in op.attrs), [false, false, true], 'past the end is the last tab');
-  assert.deepEqual(ops({ position: 'bottom' }).filter((op) => op.parent === 'tabs').map((op) => op.name), ['tabs_panel', 'tabs_bar']);
-  assert.equal(ops({ position: 'left' })[0].attrs.flex_flow, 'row');
-  assert.equal(buttons({ position: 'left', active: 0 })[0].attrs.style_border_side, 'right');
+  assert.equal(ops({})[0].tag, 'lv_tabview');
+  assert.equal(rootTagOf(tabs), 'lv_tabview');
+  assert.deepEqual(ops({}).slice(1).filter((op) => op.parent === 'tabs').map((op) => op.tag), [
+    'lv_tabview-tab_bar', 'lv_tabview-tab', 'lv_tabview-tab', 'lv_tabview-tab', 'lv_tabview-tab_button', 'lv_tabview-tab_button', 'lv_tabview-tab_button',
+  ]);
+  assert.deepEqual(ops({}).filter((op) => op.tag === 'lv_tabview-tab_button').map((op) => op.attrs.index), [0, 1, 2]);
+  assert.deepEqual(ops({}).filter((op) => op.tag === 'lv_tabview-tab').map((op) => op.attrs.text), ['Overview', 'Specs', 'Reviews']);
+  assert.equal(ops({ active: 1 })[0].attrs.active, 1);
+  assert.equal(ops({ active: 9 })[0].attrs.active, 2, 'past the end is the last tab');
+  assert.equal('tab_bar_position' in ops({})[0].attrs, false);
+  assert.equal(ops({ position: 'bottom' })[0].attrs.tab_bar_position, 'bottom');
+  const side = ops({ position: 'left' });
+  assert.equal(side.find((op) => op.tag === 'lv_tabview-tab_bar').attrs.width, 90);
+  assert.equal(side.find((op) => op.tag === 'lv_tabview-tab_button').attrs['style_border_side:checked'], 'right');
   assert.equal(resolveProps(tabs, { active: 1.5 }).ok, false);
+
   const nav = builderFor('bottom-navigation');
-  const icons = componentOperations(nav, resolveProps(nav, { items: 'A, B', active: 1 }).props, null, 0, new Set(), true).filter((op) => op.tag === 'lv_obj' && op.name.startsWith('navigation_icon'));
+  const navOps = componentOperations(nav, resolveProps(nav, { items: 'A, B', active: 1 }).props, null, 0, new Set(), true);
+  assert.equal(navOps[0].tag, 'lv_tabview');
+  assert.equal(navOps[0].attrs.tab_bar_position, 'bottom');
+  const icons = navOps.filter((op) => op.tag === 'lv_obj');
   assert.deepEqual(icons.map((op) => op.attrs.style_border_color), ['0x6c757d', '0x1976d2']);
+  assert.ok(icons.every((op) => op.attrs.clickable === false), 'an icon must pass the tap up to its button');
+  assert.equal(navOps.find((op) => op.tag === 'lv_tabview-tab_button').attrs.flex_flow, 'column_reverse');
+  const parentTags = new Map(navOps.map((op) => [op.name, op.tag]));
+  for (const op of navOps.slice(1)) assert.ok(canHold(parentTags.get(op.parent), op.tag), `${op.tag} in ${parentTags.get(op.parent)}`);
+});
+
+test('a native tab view comes out in every format, with the tab view\'s own calls', () => {
+  for (const [name, given] of [['tabs', {}], ['bottom-navigation', {}]]) {
+    const builder = builderFor(name);
+    const ir = dashboard();
+    const operations = componentOperations(builder, resolveProps(builder, given).props, 'cards', 0, new Set(names(ir.view)), true);
+    const view = applyOverrides(ir.view, { version: 2, structure: operations, nodes: {} }, { diagnostics: createDiagnostics() });
+    const { files } = emitFromIr(ir, { formats: ['xml', 'c', 'py'], view });
+    const all = Object.values(files).join('\n');
+    assert.match(all, /<lv_tabview-tab_button name="[a-z_0-9]+" index="0"/, name);
+    assert.match(all, /lv_tabview_add_tab\(/, name);
+    assert.match(all, /lv_tabview_get_tab_button\(/, name);
+    assert.match(all, /\.add_tab\(/, name);
+  }
+});
+
+test('app bar with tabs stays plain widgets: its tabs switch panels elsewhere, with subjects the sidecar cannot add', () => {
+  const builder = builderFor('appbar-tabs');
+  const operations = componentOperations(builder, resolveProps(builder).props, null, 0, new Set(), true);
+  assert.equal(operations.some((op) => op.tag.includes('-')), false);
+  assert.match(builder.description, /Plain widgets/);
 });
 
 test('every component in the registry has a builder', () => {

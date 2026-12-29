@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { applyStructure, validateStructure, acceptsChildren, CONTAINER_TAGS } from '../src/overrides-structure.mjs';
+import { applyStructure, validateStructure, acceptsChildren, canHold, whyNotHold, isPartTag, CONTAINER_TAGS, TAG_PATTERN } from '../src/overrides-structure.mjs';
 import { applyOverrides, validateOverrides, requiredVersion, loadOverrides } from '../src/overrides.mjs';
 import { createDiagnostics } from '../src/diagnostics.mjs';
 import { readIrFile, emitFromIr } from '../src/ir.mjs';
@@ -87,9 +87,69 @@ test('a sidecar with structure needs version 2; version 1 stays valid without it
 });
 
 test('only widgets that can hold others accept children', () => {
-  assert.deepEqual([...CONTAINER_TAGS].sort(), ['lv_button', 'lv_obj', 'view']);
+  assert.deepEqual([...CONTAINER_TAGS].sort(), ['lv_button', 'lv_obj', 'lv_tabview', 'lv_tabview-tab', 'lv_tabview-tab_button', 'view']);
   assert.equal(acceptsChildren('lv_label'), false);
   assert.equal(acceptsChildren('lv_obj'), true);
+});
+
+test('a tab view takes only its own parts, and a part goes only in a tab view', () => {
+  assert.deepEqual(validateStructure([{ op: 'add', name: 'p', tag: 'lv_tabview-tab', parent: null, index: 0 }]), []);
+  assert.equal(canHold('lv_tabview', 'lv_tabview-tab'), true);
+  assert.equal(canHold('lv_tabview', 'lv_tabview-tab_bar'), true);
+  assert.equal(canHold('lv_tabview', 'lv_label'), false);
+  assert.equal(canHold('lv_obj', 'lv_tabview-tab'), false);
+  assert.equal(canHold('lv_tabview-tab', 'lv_label'), true, 'a tab page holds ordinary widgets');
+  assert.equal(canHold('lv_tabview-tab_button', 'lv_obj'), true, 'a tab button holds icons');
+  assert.equal(canHold('lv_tabview-tab_bar', 'lv_button'), false, 'the tab bar is made empty');
+  assert.equal(canHold('lv_obj', 'lv_calendar-header_arrow'), false, 'other parts cannot be added');
+  assert.equal(canHold('lv_obj', 'lv_tabview'), true);
+  assert.match(whyNotHold('lv_tabview', 'lv_label'), /holds only its own parts/);
+  assert.match(whyNotHold('lv_obj', 'lv_tabview-tab'), /belongs inside a lv_tabview/);
+  assert.match(whyNotHold('lv_obj', 'lv_calendar-header_arrow'), /cannot be added/);
+  assert.equal(isPartTag('lv_tabview-tab'), true);
+  assert.equal(isPartTag('lv_label'), false);
+  // The pattern takes one widget-part pair and nothing looser.
+  for (const tag of ['lv_tabview-tab_bar', 'lv_label']) assert.ok(TAG_PATTERN.test(tag), tag);
+  for (const tag of ['lv_a-b-c', 'lv_-x', 'lv_tabview-', 'Lv_tabview-tab', 'tabview-tab']) assert.equal(TAG_PATTERN.test(tag), false, tag);
+});
+
+test('adding a part to the wrong parent, or a plain widget to a tab view, is skipped with the reason', () => {
+  const view = { tag: 'view', attrs: {}, children: [{ tag: 'lv_obj', attrs: { name: 'box' }, children: [] }] };
+  const diagnostics = { list: [], add(d) { this.list.push(d); } };
+  const after = applyStructure(view, [
+    { op: 'add', name: 'tv', tag: 'lv_tabview', parent: 'box', index: 0, attrs: {} },
+    { op: 'add', name: 'stray', tag: 'lv_tabview-tab', parent: 'box', index: 0, attrs: {} },
+    { op: 'add', name: 'label', tag: 'lv_label', parent: 'tv', index: 0, attrs: {} },
+    { op: 'add', name: 'page', tag: 'lv_tabview-tab', parent: 'tv', index: 0, attrs: { text: 'One' } },
+    { op: 'add', name: 'note', tag: 'lv_label', parent: 'page', index: 0, attrs: { text: 'Hi' } },
+  ], { diagnostics });
+  assert.deepEqual(diagnostics.list.map((d) => d.message.replace(/^structure\[\d\] /, '')), [
+    '(add "stray") was skipped: stray cannot go in box: lv_tabview-tab belongs inside a lv_tabview, not a lv_obj.',
+    '(add "label") was skipped: label cannot go in tv: a lv_tabview holds only its own parts (lv_tabview-tab_bar, lv_tabview-tab, lv_tabview-tab_button), not lv_label.',
+  ]);
+  const tv = after.children[0].children[0];
+  assert.equal(tv.tag, 'lv_tabview');
+  assert.deepEqual(tv.children.map((c) => c.tag), ['lv_tabview-tab']);
+  assert.equal(tv.children[0].children[0].attrs.text, 'Hi');
+});
+
+test('moving a part out of its tab view, or a widget into one, is skipped', () => {
+  const view = { tag: 'view', attrs: {}, children: [
+    { tag: 'lv_obj', attrs: { name: 'box' }, children: [] },
+    { tag: 'lv_label', attrs: { name: 'note' }, children: [] },
+    { tag: 'lv_tabview', attrs: { name: 'tv' }, children: [{ tag: 'lv_tabview-tab', attrs: { name: 'page' }, children: [] }] },
+  ] };
+  const diagnostics = { list: [], add(d) { this.list.push(d); } };
+  const after = applyStructure(view, [
+    { op: 'move', name: 'page', parent: 'box', index: 0 },
+    { op: 'move', name: 'note', parent: 'tv', index: 0 },
+    { op: 'move', name: 'note', parent: 'page', index: 0 },
+  ], { diagnostics });
+  assert.equal(diagnostics.list.length, 2);
+  assert.match(diagnostics.list[0].message, /page cannot go in box: lv_tabview-tab belongs inside a lv_tabview/);
+  assert.match(diagnostics.list[1].message, /note cannot go in tv: a lv_tabview holds only its own parts/);
+  assert.deepEqual(after.children.map((c) => c.attrs.name), ['box', 'tv']);
+  assert.equal(after.children[1].children[0].children[0].attrs.name, 'note');
 });
 
 /* ------------------------------------------------------------------- apply */

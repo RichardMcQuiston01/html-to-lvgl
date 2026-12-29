@@ -46,6 +46,7 @@ export interface AddOperation {
 }
 
 export const COMPONENT_BUILDERS: readonly ComponentBuilder[];
+export function rootTagOf(builder: ComponentBuilder): string;
 export function builderFor(name: string): ComponentBuilder | null;
 export function resolveProps(builder: ComponentBuilder, given?: Record<string, unknown>): { ok: true; props: Props } | { ok: false; errors: string[] };
 export function componentOperations(
