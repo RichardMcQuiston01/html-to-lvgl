@@ -313,6 +313,15 @@ describe('adding widgets', () => {
     expect(!down.ok && down.reason).toMatch(/before every tab button/);
   });
 
+  it('a tab page cannot be dragged into another tab view', () => {
+    const view = node('view', null, [
+      node('lv_tabview', 'a', [node('lv_tabview-tab', 'a1'), node('lv_tabview-tab_button', 'ab')]),
+      node('lv_tabview', 'b', [node('lv_tabview-tab', 'b1')]),
+    ]);
+    const plan = planDrop(view, 'a1', 'b', 'into');
+    expect(!plan.ok && plan.reason).toMatch(/stays in the tab view it was made for/);
+  });
+
   it('there is nowhere to put a widget next to a widget whose parent has no name', () => {
     const view = node('view', null, [node('lv_obj', null, [node('lv_label', 'x')])]);
     expect(insertionPoint(view, 'x')).toBeNull();

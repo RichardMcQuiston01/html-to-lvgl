@@ -907,8 +907,8 @@ const bottomNavigation = {
             'style_bg_opa:checked': 0, 'style_border_width:checked': 0, 'style_border_side:checked': 'full', 'style_pad_all:checked': 0, 'style_text_color:checked': '0x1976d2',
             flex_flow: 'column_reverse', style_flex_main_place: 'center', style_flex_cross_place: 'center', style_flex_track_place: 'center', style_pad_row: 3, style_pad_column: 0,
           },
-          // A plain box takes the tap and does not pass it up, so it must not be clickable: the button below it has to get the tap.
-          children: [{ name: 'navigation_icon', tag: 'lv_obj', attrs: { width: 20, height: 20, style_bg_opa: 0, style_border_width: 1, style_border_color: index === open ? '0x1976d2' : '0x6c757d', style_radius: 0, style_shadow_width: 0, style_pad_all: 0, scrollable: false, clickable: false } }],
+          // A plain box takes the tap and does not pass it up, so it must not be clickable: the button has to get the tap. The icon is one neutral color: it cannot follow the checked state (that styles the button), and a color chosen for the first selection would go stale when another action is tapped.
+          children: [{ name: 'navigation_icon', tag: 'lv_obj', attrs: { width: 20, height: 20, style_bg_opa: 0, style_border_width: 1, style_border_color: '0x6c757d', style_radius: 0, style_shadow_width: 0, style_pad_all: 0, scrollable: false, clickable: false } }],
         }),
       }),
     };

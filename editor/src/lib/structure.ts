@@ -159,6 +159,7 @@ function checkTarget(view: IrNode, name: string, parentNode: IrNode, parentName:
   if (parentName === undefined) return { ok: false, reason: 'that widget has no name, so a move into it cannot be saved (give it a data-lv-name)' };
   if (parentNode === moving || containsName(moving, parentName ?? '\u0000')) return { ok: false, reason: `${parentName ?? 'the page'} is inside ${name}, so ${name} cannot go there` };
   if (!acceptsChildren(parentNode.tag)) return { ok: false, reason: `${parentName ?? 'the page'} is a ${parentNode.tag}, which cannot hold other widgets` };
+  if (moving.tag.includes('-') && current.parent !== parentNode) return { ok: false, reason: `${name} is a ${moving.tag}, which stays in the tab view it was made for: its buttons are numbered by its pages` };
   const why = whyNotHold(parentNode.tag, moving.tag);
   if (why !== null) return { ok: false, reason: `${name} cannot go in ${parentName ?? 'the page'}: ${why}` };
   const order = whyBadOrder(parentNode.tag, moving.tag, parentNode.children.filter((c) => c !== moving), index);
