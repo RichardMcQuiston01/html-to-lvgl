@@ -172,6 +172,22 @@ test('tab pages stay before tab buttons, so the output makes a page before it as
   assert.equal(whyBadOrder('lv_obj', 'lv_tabview-tab_button', [{ tag: 'lv_tabview-tab' }], 0), null);
 });
 
+test('a tab page or button stays in its own tab view', () => {
+  const part = (tag, name) => ({ tag, attrs: { name }, children: [] });
+  const view = { tag: 'view', attrs: {}, children: [
+    { tag: 'lv_tabview', attrs: { name: 'a' }, children: [part('lv_tabview-tab', 'a1'), part('lv_tabview-tab', 'a2'), part('lv_tabview-tab_button', 'ab')] },
+    { tag: 'lv_tabview', attrs: { name: 'b' }, children: [part('lv_tabview-tab', 'b1')] },
+  ] };
+  const diagnostics = { list: [], add(d) { this.list.push(d); } };
+  const after = applyStructure(view, [
+    { op: 'move', name: 'a1', parent: 'b', index: 0 },
+    { op: 'move', name: 'a2', parent: 'a', index: 0 },
+  ], { diagnostics });
+  assert.equal(diagnostics.list.length, 1);
+  assert.match(diagnostics.list[0].message, /a1 is a lv_tabview-tab, which stays in the tab view it was made for/);
+  assert.deepEqual(after.children[0].children.map((c) => c.attrs.name), ['a2', 'a1', 'ab']);
+});
+
 /* ------------------------------------------------------------------- apply */
 
 test('add puts a new widget at an index inside a parent, or at the end for a large index', () => {

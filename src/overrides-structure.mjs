@@ -223,6 +223,9 @@ export function applyStructure(view, structure, { diagnostics = null, file } = {
     if (!acceptsChildren(target.node.tag)) return skip(op, index, `${op.parent ?? 'the page'} is a ${target.node.tag}, which cannot hold other widgets`);
     const moveProblem = whyNotHold(target.node.tag, moving.node.tag);
     if (moveProblem !== null) return skip(op, index, `${op.name} cannot go in ${op.parent ?? 'the page'}: ${moveProblem}`);
+    if (isPartTag(moving.node.tag) && moving.siblings !== target.node.children) {
+      return skip(op, index, `${op.name} is a ${moving.node.tag}, which stays in the ${target.node.tag === 'lv_tabview' ? 'tab view' : 'widget'} it was made for: its buttons are numbered by its pages, so moving it to ${op.parent ?? 'the page'} would leave them pointing at the wrong ones`);
+    }
     const rest = target.node.children.filter((c) => c !== moving.node);
     const moveOrder = whyBadOrder(target.node.tag, moving.node.tag, rest, op.index);
     if (moveOrder !== null) return skip(op, index, `${op.name} cannot go at index ${op.index} of ${op.parent}: ${moveOrder}`);

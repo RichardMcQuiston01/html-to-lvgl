@@ -183,7 +183,7 @@ test('tabs and bottom navigation are a native tab view: the bar, a page per tab,
   assert.equal(navOps[0].tag, 'lv_tabview');
   assert.equal(navOps[0].attrs.tab_bar_position, 'bottom');
   const icons = navOps.filter((op) => op.tag === 'lv_obj');
-  assert.deepEqual(icons.map((op) => op.attrs.style_border_color), ['0x6c757d', '0x1976d2']);
+  assert.deepEqual(icons.map((op) => op.attrs.style_border_color), ['0x6c757d', '0x6c757d'], 'one neutral color: a tap changes the selection, and the icon cannot follow it');
   assert.ok(icons.every((op) => op.attrs.clickable === false), 'an icon must pass the tap up to its button');
   assert.equal(navOps.find((op) => op.tag === 'lv_tabview-tab_button').attrs.flex_flow, 'column_reverse');
   const parentTags = new Map(navOps.map((op) => [op.name, op.tag]));
