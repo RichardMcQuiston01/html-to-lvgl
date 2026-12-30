@@ -116,6 +116,13 @@ export function withoutAddedWidget(sidecar: SidecarOverrides, name: string): Sid
       }
     }
   }
+  // A tab page that goes takes the last tab button with it: buttons are numbered by their pages, and one without a page is dropped.
+  const removedPage = operations.find((op): op is AddOperation => op.op === 'add' && op.name === name && op.tag === 'lv_tabview-tab');
+  if (removedPage !== undefined) {
+    const buttons = operations.filter((op): op is AddOperation => op.op === 'add' && op.parent === removedPage.parent && op.tag === 'lv_tabview-tab_button');
+    const last = buttons.reduce<(typeof buttons)[number] | null>((best, op) => (best === null || Number(op.attrs?.['index'] ?? 0) > Number(best.attrs?.['index'] ?? 0) ? op : best), null);
+    if (last !== null) gone.add(last.name);
+  }
   const kept = operations.filter((op) => !gone.has(op.name) && !(op.parent !== null && gone.has(op.parent)));
   const nodes = Object.fromEntries(Object.entries(sidecar.nodes).filter(([key]) => !gone.has(key)));
   return withStructure({ ...sidecar, nodes }, kept);

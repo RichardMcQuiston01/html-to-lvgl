@@ -80,12 +80,12 @@
           "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
         },
         "tag": {
-          "description": "An LVGL widget tag such as lv_label.",
+          "description": "An LVGL widget tag such as lv_label, or one part of a widget such as lv_tabview-tab (the widget, a hyphen, the part). Only the parts of lv_tabview can be added.",
           "type": "string",
-          "pattern": "^lv_[a-z0-9_]+$"
+          "pattern": "^lv_[a-z0-9_]+(-[a-z0-9_]+)?$"
         },
         "parent": {
-          "description": "The name of the widget that holds it, or null for the page. Only lv_obj and lv_button (and the page) can hold widgets.",
+          "description": "The name of the widget that holds it, or null for the page. Only lv_obj, lv_button, lv_tabview (for its own parts), a tab page and a tab button (and the page) can hold widgets.",
           "type": [
             "string",
             "null"

@@ -328,6 +328,19 @@ describe('adding widgets', () => {
   });
 });
 
+describe('taking back a tab page', () => {
+  it('takes the last tab button with it, so no button is left without a page', () => {
+    const add = (name: string, tag: string, attrs: Record<string, string | number | boolean> = {}) => ({ op: 'add' as const, name, tag, parent: 'tv', index: 99, attrs });
+    const sidecar = withStructure(emptySidecar(), [
+      { op: 'add', name: 'tv', tag: 'lv_tabview', parent: null, index: 0 },
+      add('p0', 'lv_tabview-tab'), add('p1', 'lv_tabview-tab'),
+      add('b0', 'lv_tabview-tab_button', { index: 0 }), add('b1', 'lv_tabview-tab_button', { index: 1 }),
+    ]);
+    const after = withoutAddedWidget(sidecar, 'p0');
+    expect((after.structure ?? []).map((op) => op.name)).toEqual(['tv', 'p1', 'b0']);
+  });
+});
+
 describe('the tree shows the structure', () => {
   it('rows follow the effective tree, with an added widget in its place', () => {
     const sidecar = withStructure(emptySidecar(), [{ op: 'add', name: 'note', tag: 'lv_label', parent: 'panel', index: 1 }]);

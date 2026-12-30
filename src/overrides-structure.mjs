@@ -234,5 +234,37 @@ export function applyStructure(view, structure, { diagnostics = null, file } = {
     children.splice(Math.min(op.index, children.length), 0, moving.node);
     return undefined;
   });
-  return root;
+  return dropOrphanTabButtons(root, { diagnostics, file });
+}
+
+/**
+ * Remove the tab buttons that no tab page backs. A button is the tab page of
+ * the same number (`index`), and the C and MicroPython output asks the tab
+ * view for the button by that number, so a button without its page would be a
+ * request for a widget that does not exist. This happens when a page is taken
+ * out (a `remove` override, or an added page deleted in the editor). The tree
+ * is changed in place and a diagnostic names each button dropped.
+ *
+ * @param {{ tag: string, attrs: object, children: object[] }} node
+ * @param {{ diagnostics?: { add(d: object): unknown } | null, file?: string }} [options]
+ * @returns {{ tag: string, attrs: object, children: object[] }}
+ */
+export function dropOrphanTabButtons(node, { diagnostics = null, file } = {}) {
+  node.children.forEach((child) => dropOrphanTabButtons(child, { diagnostics, file }));
+  if (node.tag !== 'lv_tabview') return node;
+  const pages = node.children.filter((c) => c.tag === 'lv_tabview-tab').length;
+  node.children = node.children.filter((child) => {
+    if (child.tag !== 'lv_tabview-tab_button') return true;
+    const index = Number(child.attrs?.index ?? 0);
+    if (index < pages) return true;
+    diagnostics?.add({
+      code: 'OVERRIDE_STRUCTURE_INVALID',
+      message: `The tab button "${child.attrs?.name ?? ''}" (index ${index}) was dropped: "${node.attrs?.name ?? 'the tab view'}" has ${pages} tab page${pages === 1 ? '' : 's'}, so there is no page ${index} for it.`,
+      fix: 'Remove the tab button with its page, or add the page back.',
+      source: file ? { file } : null,
+      output: { widget: String(child.attrs?.name ?? '') },
+    });
+    return false;
+  });
+  return node;
 }
