@@ -9,7 +9,7 @@ import { Toolbar, type ApiState, type SaveState } from './components/Toolbar';
 import { TreePanel } from './components/TreePanel';
 import { EXAMPLE_FILE_NAME, EXAMPLE_IR } from './example';
 import { checkHealth, fetchFontBytes, fetchFonts, fetchSidecar, saveSidecar } from './lib/api';
-import { builderFor, componentOperations, type Props } from '../../src/component-builders.mjs';
+import { builderFor, rootTagOf, componentOperations, type Props } from '../../src/component-builders.mjs';
 import { isFlex, layoutInfo, planDrag } from './lib/geometry';
 import { editedIr, editedIrFileName } from './lib/irExport';
 import { canRedo, canUndo, createHistory, pushHistory, redoHistory, undoHistory, type History } from './lib/history';
@@ -469,7 +469,7 @@ export function App() {
 
   const addWidget = useCallback(
     (kind: WidgetKind) => {
-      const point = insertionPoint(viewTree, selectedName);
+      const point = insertionPoint(viewTree, selectedName, kind.tag);
       if (point === null) {
         setHint('There is nowhere to add a widget here: its parent has no name.');
         return;
@@ -487,7 +487,7 @@ export function App() {
     (componentName: string, props: Props): string | null => {
       const builder = builderFor(componentName);
       if (builder === null) return `There is no builder for ${componentName}.`;
-      const point = insertionPoint(viewTree, selectedName);
+      const point = insertionPoint(viewTree, selectedName, rootTagOf(builder));
       if (point === null) return 'There is nowhere to add a component here: its parent has no name.';
       const operations = componentOperations(builder, props, point.parent, point.index, allNames(viewTree), isFlex(point.parentNode));
       setHint(null);

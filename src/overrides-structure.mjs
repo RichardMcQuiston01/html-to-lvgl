@@ -25,14 +25,77 @@ export const STRUCTURE_OPS = ['add', 'move'];
 /** A widget name: letters, digits and underscores, not starting with a digit (it becomes a C identifier). */
 export const NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-/** An LVGL widget tag as the converter writes it. */
-export const TAG_PATTERN = /^lv_[a-z0-9_]+$/;
+/**
+ * An LVGL widget tag as the converter writes it: `lv_label`, or a part of a
+ * widget, `lv_tabview-tab` (the widget, a hyphen, the part).
+ */
+export const TAG_PATTERN = /^lv_[a-z0-9_]+(-[a-z0-9_]+)?$/;
 
-/** The widgets that can hold other widgets. */
-export const CONTAINER_TAGS = ['view', 'lv_obj', 'lv_button'];
+/**
+ * The part tags that can be added, each with the one widget it lives in. A
+ * tab view makes its own bar, pages and buttons, and the XML names them as
+ * children of the `lv_tabview`.
+ */
+export const PART_PARENTS = Object.freeze({
+  'lv_tabview-tab_bar': 'lv_tabview',
+  'lv_tabview-tab': 'lv_tabview',
+  'lv_tabview-tab_button': 'lv_tabview',
+});
+
+/** The widgets that can hold other widgets. The tab bar is not one: it is made empty and its buttons are children of the tab view. */
+export const CONTAINER_TAGS = ['view', 'lv_obj', 'lv_button', 'lv_tabview', 'lv_tabview-tab', 'lv_tabview-tab_button'];
 
 /** Can a widget with this tag have children? */
 export const acceptsChildren = (tag) => CONTAINER_TAGS.includes(tag);
+
+/** Is this tag a part of a widget, not a widget of its own? */
+export const isPartTag = (tag) => tag.includes('-');
+
+/**
+ * Why a widget with `childTag` cannot go inside a widget with `parentTag`, or
+ * null when it can. A part goes only in its own widget, and that widget holds
+ * only its parts.
+ *
+ * @param {string} parentTag
+ * @param {string} childTag
+ * @returns {string | null}
+ */
+export function whyNotHold(parentTag, childTag) {
+  if (!acceptsChildren(parentTag)) return `it is a ${parentTag}, which cannot hold other widgets`;
+  if (isPartTag(childTag)) {
+    const home = /** @type {Record<string, string>} */ (PART_PARENTS)[childTag];
+    if (home === undefined) return `${childTag} is a part of a widget that cannot be added`;
+    return home === parentTag ? null : `${childTag} belongs inside a ${home}, not a ${parentTag}`;
+  }
+  return parentTag === 'lv_tabview' ? `a ${parentTag} holds only its own parts (${Object.keys(PART_PARENTS).join(', ')}), not ${childTag}` : null;
+}
+
+/**
+ * Why a part cannot sit at `index` among a tab view's `siblings` (its children
+ * without the widget being placed), or null. Every tab page comes before every
+ * tab button: the C and MicroPython output gets a button by its index when it
+ * reaches the button, so the page that makes it has to exist by then.
+ *
+ * @param {string} parentTag
+ * @param {string} childTag
+ * @param {{ tag: string }[]} siblings
+ * @param {number} index
+ * @returns {string | null}
+ */
+export function whyBadOrder(parentTag, childTag, siblings, index) {
+  if (parentTag !== 'lv_tabview') return null;
+  const at = Math.min(index, siblings.length);
+  if (childTag === 'lv_tabview-tab_button' && siblings.slice(at).some((c) => c.tag === 'lv_tabview-tab')) {
+    return 'a tab button has to come after every tab page, because the page makes the button';
+  }
+  if (childTag === 'lv_tabview-tab' && siblings.slice(0, at).some((c) => c.tag === 'lv_tabview-tab_button')) {
+    return 'a tab page has to come before every tab button, because the page makes the button';
+  }
+  return null;
+}
+
+/** Can a widget with `childTag` go inside one with `parentTag`? */
+export const canHold = (parentTag, childTag) => whyNotHold(parentTag, childTag) === null;
 
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const describe = (v) => (v === undefined ? 'undefined' : Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v);
@@ -141,6 +204,10 @@ export function applyStructure(view, structure, { diagnostics = null, file } = {
       if (find(root, op.name)) return skip(op, index, `a widget named "${op.name}" already exists`, 'Choose another name for the new widget.');
       if (!target) return skip(op, index, `no widget named "${op.parent}" to add it to`);
       if (!acceptsChildren(target.node.tag)) return skip(op, index, `${op.parent ?? 'the page'} is a ${target.node.tag}, which cannot hold other widgets`);
+      const addProblem = whyNotHold(target.node.tag, op.tag);
+      if (addProblem !== null) return skip(op, index, `${op.name} cannot go in ${op.parent ?? 'the page'}: ${addProblem}`);
+      const addOrder = whyBadOrder(target.node.tag, op.tag, target.node.children, op.index);
+      if (addOrder !== null) return skip(op, index, `${op.name} cannot go at index ${op.index} of ${op.parent}: ${addOrder}`);
       const attrs = { name: op.name };
       for (const [key, v] of Object.entries(op.attrs ?? {})) attrs[key] = typeof v === 'boolean' ? String(v) : v;
       const children = target.node.children;
@@ -154,6 +221,14 @@ export function applyStructure(view, structure, { diagnostics = null, file } = {
     if (!target) return skip(op, index, `no widget named "${op.parent}" to move it into`);
     if (contains(moving.node, target.node)) return skip(op, index, `"${op.parent ?? 'the page'}" is inside "${op.name}", so it cannot move there`);
     if (!acceptsChildren(target.node.tag)) return skip(op, index, `${op.parent ?? 'the page'} is a ${target.node.tag}, which cannot hold other widgets`);
+    const moveProblem = whyNotHold(target.node.tag, moving.node.tag);
+    if (moveProblem !== null) return skip(op, index, `${op.name} cannot go in ${op.parent ?? 'the page'}: ${moveProblem}`);
+    if (isPartTag(moving.node.tag) && moving.siblings !== target.node.children) {
+      return skip(op, index, `${op.name} is a ${moving.node.tag}, which stays in the ${target.node.tag === 'lv_tabview' ? 'tab view' : 'widget'} it was made for: its buttons are numbered by its pages, so moving it to ${op.parent ?? 'the page'} would leave them pointing at the wrong ones`);
+    }
+    const rest = target.node.children.filter((c) => c !== moving.node);
+    const moveOrder = whyBadOrder(target.node.tag, moving.node.tag, rest, op.index);
+    if (moveOrder !== null) return skip(op, index, `${op.name} cannot go at index ${op.index} of ${op.parent}: ${moveOrder}`);
     moving.siblings.splice(moving.position, 1);
     const children = target.node.children;
     children.splice(Math.min(op.index, children.length), 0, moving.node);

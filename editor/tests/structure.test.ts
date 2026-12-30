@@ -291,6 +291,37 @@ describe('adding widgets', () => {
     expect(insertionPoint(view, null)).toMatchObject({ parent: null, index: 4 });
   });
 
+  it('a tab view takes only its own parts, so a widget goes after it, never inside it or among its pages', () => {
+    const view = node('view', null, [
+      node('lv_tabview', 'tabs', [node('lv_tabview-tab_bar', 'bar'), node('lv_tabview-tab', 'one', [node('lv_label', 'text')])]),
+    ]);
+    expect(insertionPoint(view, 'tabs')).toMatchObject({ parent: null, index: 1 });
+    expect(insertionPoint(view, 'bar')).toMatchObject({ parent: null, index: 1 }); // not next to the bar, inside the tab view
+    expect(insertionPoint(view, 'one')).toMatchObject({ parent: 'one', index: 1 }); // a page holds ordinary widgets
+    expect(insertionPoint(view, 'text')).toMatchObject({ parent: 'one', index: 1 });
+    expect(insertionPoint(view, 'tabs', 'lv_tabview-tab')).toMatchObject({ parent: 'tabs', index: 2 });
+  });
+
+  it('a tab button cannot move before a tab page, by step or by drop', () => {
+    const view = node('view', null, [
+      node('lv_tabview', 'tabs', [node('lv_tabview-tab', 'one'), node('lv_tabview-tab_button', 'b1'), node('lv_tabview-tab_button', 'b2')]),
+    ]);
+    const up = planStep(view, 'b1', 'up');
+    expect(!up.ok && up.reason).toMatch(/after every tab page/);
+    expect(planStep(view, 'b2', 'up')).toMatchObject({ ok: true, index: 1 });
+    const down = planStep(view, 'one', 'down');
+    expect(!down.ok && down.reason).toMatch(/before every tab button/);
+  });
+
+  it('a tab page cannot be dragged into another tab view', () => {
+    const view = node('view', null, [
+      node('lv_tabview', 'a', [node('lv_tabview-tab', 'a1'), node('lv_tabview-tab_button', 'ab')]),
+      node('lv_tabview', 'b', [node('lv_tabview-tab', 'b1')]),
+    ]);
+    const plan = planDrop(view, 'a1', 'b', 'into');
+    expect(!plan.ok && plan.reason).toMatch(/stays in the tab view it was made for/);
+  });
+
   it('there is nowhere to put a widget next to a widget whose parent has no name', () => {
     const view = node('view', null, [node('lv_obj', null, [node('lv_label', 'x')])]);
     expect(insertionPoint(view, 'x')).toBeNull();
