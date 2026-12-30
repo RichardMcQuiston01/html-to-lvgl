@@ -201,6 +201,13 @@ test('a tab button whose page was removed is dropped, with a diagnostic', () => 
   assert.deepEqual(after.children[0].children.map((c) => c.attrs.name), ['bar', 'p0', 'p2', 'b0', 'b1']);
   assert.equal(diagnostics.list.length, 1);
   assert.match(diagnostics.list[0].message, /"b2" \(index 2\) was dropped: "tv" has 2 tab pages/);
+  // An override can move a button onto a page that is there: the button is not dropped before the override runs.
+  const lone = { tag: 'view', attrs: {}, children: [{ tag: 'lv_tabview', attrs: { name: 'tv' }, children: [] }] };
+  const kept = applyOverrides(lone, { version: 2, structure: [
+    { op: 'add', name: 'p0', tag: 'lv_tabview-tab', parent: 'tv', index: 0 },
+    { op: 'add', name: 'b', tag: 'lv_tabview-tab_button', parent: 'tv', index: 1, attrs: { index: 1 } },
+  ], nodes: { b: { attrs: { index: 0 } } } });
+  assert.deepEqual(kept.children[0].children.map((c) => [c.attrs.name, c.attrs.index]), [['p0', undefined], ['b', 0]]);
   // A tab view with every page keeps every button, and a sidecar with nothing to change returns the tree as it was.
   const quiet = { list: [], add(d) { this.list.push(d); } };
   assert.equal(dropOrphanTabButtons(structuredClone(view), { diagnostics: quiet }).children[0].children.length, 7);

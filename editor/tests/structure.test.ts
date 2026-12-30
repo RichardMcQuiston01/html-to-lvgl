@@ -339,6 +339,27 @@ describe('taking back a tab page', () => {
     const after = withoutAddedWidget(sidecar, 'p0');
     expect((after.structure ?? []).map((op) => op.name)).toEqual(['tv', 'p1', 'b0']);
   });
+
+  it('removes only the buttons left without a page, and what is inside them', () => {
+    const add = (name: string, tag: string, parent: string, attrs: Record<string, string | number | boolean> = {}) => ({ op: 'add' as const, name, tag, parent, index: 99, attrs });
+    const sidecar = withStructure(emptySidecar(), [
+      { op: 'add', name: 'tv', tag: 'lv_tabview', parent: null, index: 0 },
+      add('p0', 'lv_tabview-tab', 'tv'), add('p1', 'lv_tabview-tab', 'tv'), add('p2', 'lv_tabview-tab', 'tv'),
+      add('b0', 'lv_tabview-tab_button', 'tv', { index: 0 }), add('b1', 'lv_tabview-tab_button', 'tv', { index: 1 }), add('b2', 'lv_tabview-tab_button', 'tv', { index: 2 }),
+      add('icon', 'lv_obj', 'b2'),
+    ]);
+    sidecar.nodes['icon'] = { attrs: { width: 4 } };
+    const names = (s: typeof sidecar) => (s.structure ?? []).map((op) => op.name);
+    // Page p2 goes: only b2 (index 2) is left without a page, and its icon and the icon's override go with it.
+    const afterP2 = withoutAddedWidget(sidecar, 'p2');
+    expect(names(afterP2)).toEqual(['tv', 'p0', 'p1', 'b0', 'b1']);
+    expect(afterP2.nodes).not.toHaveProperty('icon');
+    // b2 taken back first, then p2: b1 still has its page p1, so it stays.
+    expect(names(withoutAddedWidget(withoutAddedWidget(sidecar, 'b2'), 'p2'))).toEqual(['tv', 'p0', 'p1', 'b0', 'b1']);
+    // A tab view from the page may have pages the sidecar does not know about: its buttons stay.
+    const native = withStructure(emptySidecar(), [add('p', 'lv_tabview-tab', 'pageTabs'), add('b', 'lv_tabview-tab_button', 'pageTabs', { index: 1 })]);
+    expect(names(withoutAddedWidget(native, 'p'))).toEqual(['b']);
+  });
 });
 
 describe('the tree shows the structure', () => {

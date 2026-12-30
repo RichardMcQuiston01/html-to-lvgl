@@ -106,6 +106,16 @@ export function withAddedWidgets(sidecar: SidecarOverrides, operations: readonly
 export function withoutAddedWidget(sidecar: SidecarOverrides, name: string): SidecarOverrides {
   const gone = new Set<string>([name]);
   const operations = sidecar.structure ?? [];
+  // A tab page that goes takes the tab buttons it leaves without a page. Buttons are numbered by their
+  // pages, and one past the last page is dropped by the converter. Only a tab view this sidecar added is
+  // known in full: a tab view from the page may have pages of its own, so its buttons are left alone.
+  const removedPage = operations.find((op): op is AddOperation => op.op === 'add' && op.name === name && op.tag === 'lv_tabview-tab');
+  if (removedPage !== undefined && removedPage.parent !== null && operations.some((op) => op.op === 'add' && op.name === removedPage.parent && op.tag === 'lv_tabview')) {
+    const pagesLeft = operations.filter((op) => op.op === 'add' && op.parent === removedPage.parent && op.tag === 'lv_tabview-tab' && op.name !== name).length;
+    for (const op of operations) {
+      if (op.op === 'add' && op.parent === removedPage.parent && op.tag === 'lv_tabview-tab_button' && Number(op.attrs?.['index'] ?? 0) >= pagesLeft) gone.add(op.name);
+    }
+  }
   // Widgets added inside a removed one go with it; repeat until nothing new joins.
   for (let changed = true; changed; ) {
     changed = false;
@@ -115,13 +125,6 @@ export function withoutAddedWidget(sidecar: SidecarOverrides, name: string): Sid
         changed = true;
       }
     }
-  }
-  // A tab page that goes takes the last tab button with it: buttons are numbered by their pages, and one without a page is dropped.
-  const removedPage = operations.find((op): op is AddOperation => op.op === 'add' && op.name === name && op.tag === 'lv_tabview-tab');
-  if (removedPage !== undefined) {
-    const buttons = operations.filter((op): op is AddOperation => op.op === 'add' && op.parent === removedPage.parent && op.tag === 'lv_tabview-tab_button');
-    const last = buttons.reduce<(typeof buttons)[number] | null>((best, op) => (best === null || Number(op.attrs?.['index'] ?? 0) > Number(best.attrs?.['index'] ?? 0) ? op : best), null);
-    if (last !== null) gone.add(last.name);
   }
   const kept = operations.filter((op) => !gone.has(op.name) && !(op.parent !== null && gone.has(op.parent)));
   const nodes = Object.fromEntries(Object.entries(sidecar.nodes).filter(([key]) => !gone.has(key)));

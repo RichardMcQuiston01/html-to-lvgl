@@ -234,7 +234,8 @@ export function applyStructure(view, structure, { diagnostics = null, file } = {
     children.splice(Math.min(op.index, children.length), 0, moving.node);
     return undefined;
   });
-  return dropOrphanTabButtons(root, { diagnostics, file });
+  // Buttons without a page are dropped by applyOverrides, after the per-widget overrides: one of those can set a button's `index`.
+  return root;
 }
 
 /**
