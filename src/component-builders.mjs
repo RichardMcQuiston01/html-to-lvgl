@@ -772,11 +772,11 @@ const tabsOf = (text, active) => {
   return { list, open: Math.min(Math.max(Math.trunc(finite(active, 0)), 0), list.length - 1) };
 };
 
-const TABS_NOTE = ' Plain widgets that look like a tab view: only the open tab\'s panel is drawn, and the bar does not switch tabs.';
+const TABS_NOTE = ' Plain widgets that look like tabs: only the open tab is drawn, and the bar does not switch tabs.';
 
 /**
- * One tab of a bar: a flat button whose open state is its color and an
- * underline (or a side line for a vertical bar), as the converter draws it.
+ * One tab of a bar made of plain widgets: a flat button whose open state is its
+ * color and an underline, as the converter draws it.
  *
  * @param {string} label @param {boolean} isOpen @param {{ ink: string, quiet: string, line: string, side: string, width?: number, height: number }} look
  */
@@ -789,41 +789,65 @@ const tabButton = (label, isOpen, look) => ({
   children: [{ name: 'tab_label', tag: 'lv_label', attrs: { align: 'center', text: label, style_text_font: 'montserrat_12', style_text_color: isOpen ? look.ink : look.quiet, style_text_align: 'center' } }],
 });
 
+/**
+ * The parts of a native tab view: the bar, one page per tab and, once every
+ * page exists, one button per tab (LVGL asks for a button by its index, and
+ * warns when the page is not there yet). The tab view makes the bar, the pages
+ * and the checked state itself, so a tap switches tabs with no code.
+ *
+ * `:checked` states are stated in full: the default theme styles a checked tab
+ * button, and a style for that state beats a plain one, so a look that named
+ * only what differs would let the theme show through (src/emit-tabview.mjs).
+ *
+ * @param {{ base: string, labels: string[], bar: Attrs, page: (label: string, index: number) => WidgetSpec[], button: (label: string, index: number) => { attrs: Attrs, children?: WidgetSpec[] } }} parts
+ * @returns {WidgetSpec[]}
+ */
+const tabviewParts = ({ base, labels, bar, page, button }) => [
+  { name: `${base}_bar`, tag: 'lv_tabview-tab_bar', attrs: bar },
+  ...labels.map((label, index) => ({
+    name: `${base}_page`, tag: 'lv_tabview-tab',
+    attrs: { text: label, style_bg_opa: 0, style_border_width: 0, style_radius: 0, style_shadow_width: 0, style_pad_all: 0, style_pad_left: 10, style_pad_right: 10, style_pad_top: 8, style_pad_bottom: 8, scrollable: false },
+    children: page(label, index),
+  })),
+  ...labels.map((label, index) => {
+    const { attrs, children } = button(label, index);
+    return { name: `${base}_tab`, tag: 'lv_tabview-tab_button', attrs: { index, ...attrs }, ...(children === undefined ? {} : { children }) };
+  }),
+];
+
 /** @type {ComponentBuilder} */
 const tabs = {
   name: 'tabs',
   label: 'Tabs',
-  description: 'A bar of tabs beside a panel of text.' + TABS_NOTE,
+  description: 'A native tab view: a bar of tabs beside the pages they switch. Open Tab picks the page shown at first.',
   props: [
     { name: 'active', type: 'number', default: 0, label: 'Open tab (0 is the first)', integer: true, min: 0, max: 20 },
     { name: 'position', type: 'string', default: 'top', enum: ['top', 'bottom', 'left', 'right'], label: 'Bar on' },
     { name: 'tabs', type: 'string', default: 'Overview, Specs, Reviews', label: 'Tabs (comma separated)', content: true },
-    { name: 'text', type: 'string', default: 'Text of the open tab', label: 'Text of the open tab', content: true },
+    { name: 'text', type: 'string', default: 'Text of the first page', label: 'Text of the first page', content: true },
   ],
   build: (props) => {
     const { list, open } = tabsOf(props['tabs'], props['active']);
     const position = String(props['position']);
     const sideways = position === 'left' || position === 'right';
     const line = { top: 'bottom', bottom: 'top', left: 'right', right: 'left' }[/** @type {'top'} */ (position)];
-    const bar = {
-      name: 'tabs_bar', tag: 'lv_obj',
-      attrs: sideways
-        ? { width: 90, height: list.length * 31 + 2, ...LAYOUT, flex_flow: 'column', style_pad_row: 0, style_border_width: 1, style_border_color: '0xdee2e6', style_border_side: line }
-        : { width: 278, height: 31, ...LAYOUT, flex_flow: 'row', style_border_width: 1, style_border_color: '0xdee2e6', style_border_side: line },
-      children: list.map((label, index) => tabButton(label, index === open, { ink: '0x0c63e4', quiet: '0x6c757d', line: '0x0c63e4', side: line, height: sideways ? 31 : 29, ...(sideways ? { width: 88 } : {}) })),
-    };
-    const panel = {
-      name: 'tabs_panel', tag: 'lv_obj',
-      attrs: { flex_grow: 1, width: sideways ? 188 : 278, height: sideways ? 90 : 50, ...LAYOUT, style_pad_left: 10, style_pad_right: 10, style_pad_top: 8, style_pad_bottom: 8 },
-      children: [{ name: 'tabs_text', tag: 'lv_label', attrs: { text: String(props['text']), style_text_font: 'montserrat_12', style_text_color: '0x495057' } }],
-    };
     return {
-      name: 'tabs', tag: 'lv_obj',
+      name: 'tabs', tag: 'lv_tabview',
       attrs: {
-        width: 280, height: sideways ? Math.max(96, list.length * 31 + 4) : 84, style_bg_color: '0xffffff', style_border_width: 1, style_border_color: '0xdee2e6', style_radius: 4, style_shadow_width: 0, style_pad_all: 0,
-        flex_flow: sideways ? 'row' : 'column', style_pad_row: 0, style_pad_column: 0, scrollable: false,
+        width: 280, height: sideways ? Math.max(96, list.length * 31 + 4) : 90, style_bg_color: '0xffffff', style_border_width: 1, style_border_color: '0xdee2e6', style_radius: 4, style_shadow_width: 0,
+        style_pad_all: 0, style_pad_row: 0, style_pad_column: 0, scrollable: false, ...(position === 'top' ? {} : { tab_bar_position: position }), active: open,
       },
-      children: position === 'bottom' || position === 'right' ? [panel, bar] : [bar, panel],
+      children: tabviewParts({
+        base: 'tabs', labels: list,
+        bar: { ...(sideways ? { width: 90 } : { height: 31 }), style_bg_opa: 0, style_border_width: 1, style_border_color: '0xdee2e6', style_border_side: line, style_radius: 0, style_shadow_width: 0, style_pad_all: 0, style_pad_row: 0, style_pad_column: 0, scrollable: false },
+        page: (label, index) => [{ name: 'tabs_text', tag: 'lv_label', attrs: { text: index === 0 ? String(props['text']) : `Text of ${label}`, style_text_font: 'montserrat_12', style_text_color: '0x495057' } }],
+        button: () => ({
+          attrs: {
+            style_bg_color: '0xffffff', style_border_width: 0, style_radius: 0, style_shadow_width: 0, style_pad_all: 0, style_text_font: 'montserrat_12', style_text_color: '0x6c757d', style_text_align: 'center',
+            'style_bg_opa:checked': 0, 'style_border_width:checked': 2, 'style_border_side:checked': line, 'style_pad_all:checked': 0, 'style_border_color:checked': '0x0c63e4', 'style_text_color:checked': '0x0c63e4',
+          },
+        }),
+      }),
     };
   },
 };
@@ -863,7 +887,7 @@ const appbarTabs = {
 const bottomNavigation = {
   name: 'bottom-navigation',
   label: 'Bottom navigation',
-  description: 'A row of actions, each an icon box over a caption, with one selected.' + TABS_NOTE.replace('tab view: only the open tab\'s panel is drawn, and the bar does not switch tabs', 'tab view; the bar does not switch'),
+  description: 'A native tab view that is only its bar at the bottom: each action is an icon box over a caption, one selected. Tapping switches the selection.',
   props: [
     { name: 'active', type: 'number', default: 0, label: 'Selected (0 is the first)', integer: true, min: 0, max: 20 },
     { name: 'items', type: 'string', default: 'Recents, Favorites, Nearby', label: 'Actions (comma separated)', content: true },
@@ -871,18 +895,21 @@ const bottomNavigation = {
   build: (props) => {
     const { list, open } = tabsOf(props['items'], props['active']);
     return {
-      name: 'bottom_navigation', tag: 'lv_obj',
-      attrs: { width: 280, height: 56, style_bg_color: '0xffffff', style_border_width: 1, style_border_color: '0xdee2e6', style_radius: 0, style_shadow_width: 0, style_pad_all: 0, flex_flow: 'row', scrollable: false },
-      children: list.map((label, index) => {
-        const ink = index === open ? '0x1976d2' : '0x6c757d';
-        return {
-          name: 'navigation_action', tag: 'lv_button',
-          attrs: { flex_grow: 1, width: 90, height: 54, style_bg_opa: 0, style_border_width: 0, style_radius: 0, style_shadow_width: 0, style_pad_all: 0, flex_flow: 'column', style_flex_main_place: 'center', style_flex_cross_place: 'center', style_flex_track_place: 'center', style_pad_row: 4 },
-          children: [
-            { name: 'navigation_icon', tag: 'lv_obj', attrs: { width: 20, height: 20, style_bg_opa: 0, style_border_width: 1, style_border_color: ink, style_radius: 0, style_shadow_width: 0, style_pad_all: 0, scrollable: false, clickable: false } },
-            { name: 'navigation_label', tag: 'lv_label', attrs: { text: label, style_text_font: 'montserrat_10', style_text_color: ink } },
-          ],
-        };
+      name: 'bottom_navigation', tag: 'lv_tabview',
+      attrs: { width: 280, height: 56, style_bg_opa: 0, style_border_width: 0, style_radius: 0, style_shadow_width: 0, style_pad_all: 0, style_pad_row: 0, style_pad_column: 0, scrollable: false, tab_bar_position: 'bottom', active: open },
+      children: tabviewParts({
+        base: 'bottom_navigation', labels: list,
+        bar: { height: 56, style_bg_color: '0xffffff', style_border_width: 1, style_border_color: '0xdee2e6', style_border_side: 'top', style_radius: 0, style_shadow_width: 0, style_pad_all: 0, style_pad_row: 0, style_pad_column: 0, scrollable: false },
+        page: () => [],
+        button: (_label, index) => ({
+          attrs: {
+            style_bg_opa: 0, style_border_width: 0, style_radius: 0, style_shadow_width: 0, style_pad_all: 0, style_text_font: 'montserrat_10', style_text_color: '0x6c757d', style_text_align: 'center',
+            'style_bg_opa:checked': 0, 'style_border_width:checked': 0, 'style_border_side:checked': 'full', 'style_pad_all:checked': 0, 'style_text_color:checked': '0x1976d2',
+            flex_flow: 'column_reverse', style_flex_main_place: 'center', style_flex_cross_place: 'center', style_flex_track_place: 'center', style_pad_row: 3, style_pad_column: 0,
+          },
+          // A plain box takes the tap and does not pass it up, so it must not be clickable: the button has to get the tap. The icon is one neutral color: it cannot follow the checked state (that styles the button), and a color chosen for the first selection would go stale when another action is tapped.
+          children: [{ name: 'navigation_icon', tag: 'lv_obj', attrs: { width: 20, height: 20, style_bg_opa: 0, style_border_width: 1, style_border_color: '0x6c757d', style_radius: 0, style_shadow_width: 0, style_pad_all: 0, scrollable: false, clickable: false } }],
+        }),
       }),
     };
   },
@@ -890,6 +917,9 @@ const bottomNavigation = {
 
 /** The components the editor can build, in palette order. */
 export const COMPONENT_BUILDERS = Object.freeze([card, paper, alert, chip, badge, avatar, icon, divider, progress, slider, toggle, textfield, select, appbar, breadcrumbs, pagination, stepper, toolbar, snackbar, modal, drawer, menu, accordion, datePicker, tabs, appbarTabs, bottomNavigation]);
+
+/** The tag of the widget a component's builder makes first (the one that holds the rest), with default props. @param {ComponentBuilder} builder */
+export const rootTagOf = (builder) => builder.build(Object.fromEntries(builder.props.map((prop) => [prop.name, prop.default]))).tag;
 
 /** The builder for a component, or null. @param {string} name */
 export const builderFor = (name) => COMPONENT_BUILDERS.find((builder) => builder.name === name) ?? null;

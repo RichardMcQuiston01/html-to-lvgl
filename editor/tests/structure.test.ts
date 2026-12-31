@@ -291,9 +291,74 @@ describe('adding widgets', () => {
     expect(insertionPoint(view, null)).toMatchObject({ parent: null, index: 4 });
   });
 
+  it('a tab view takes only its own parts, so a widget goes after it, never inside it or among its pages', () => {
+    const view = node('view', null, [
+      node('lv_tabview', 'tabs', [node('lv_tabview-tab_bar', 'bar'), node('lv_tabview-tab', 'one', [node('lv_label', 'text')])]),
+    ]);
+    expect(insertionPoint(view, 'tabs')).toMatchObject({ parent: null, index: 1 });
+    expect(insertionPoint(view, 'bar')).toMatchObject({ parent: null, index: 1 }); // not next to the bar, inside the tab view
+    expect(insertionPoint(view, 'one')).toMatchObject({ parent: 'one', index: 1 }); // a page holds ordinary widgets
+    expect(insertionPoint(view, 'text')).toMatchObject({ parent: 'one', index: 1 });
+    expect(insertionPoint(view, 'tabs', 'lv_tabview-tab')).toMatchObject({ parent: 'tabs', index: 2 });
+  });
+
+  it('a tab button cannot move before a tab page, by step or by drop', () => {
+    const view = node('view', null, [
+      node('lv_tabview', 'tabs', [node('lv_tabview-tab', 'one'), node('lv_tabview-tab_button', 'b1'), node('lv_tabview-tab_button', 'b2')]),
+    ]);
+    const up = planStep(view, 'b1', 'up');
+    expect(!up.ok && up.reason).toMatch(/after every tab page/);
+    expect(planStep(view, 'b2', 'up')).toMatchObject({ ok: true, index: 1 });
+    const down = planStep(view, 'one', 'down');
+    expect(!down.ok && down.reason).toMatch(/before every tab button/);
+  });
+
+  it('a tab page cannot be dragged into another tab view', () => {
+    const view = node('view', null, [
+      node('lv_tabview', 'a', [node('lv_tabview-tab', 'a1'), node('lv_tabview-tab_button', 'ab')]),
+      node('lv_tabview', 'b', [node('lv_tabview-tab', 'b1')]),
+    ]);
+    const plan = planDrop(view, 'a1', 'b', 'into');
+    expect(!plan.ok && plan.reason).toMatch(/stays in the tab view it was made for/);
+  });
+
   it('there is nowhere to put a widget next to a widget whose parent has no name', () => {
     const view = node('view', null, [node('lv_obj', null, [node('lv_label', 'x')])]);
     expect(insertionPoint(view, 'x')).toBeNull();
+  });
+});
+
+describe('taking back a tab page', () => {
+  it('takes the last tab button with it, so no button is left without a page', () => {
+    const add = (name: string, tag: string, attrs: Record<string, string | number | boolean> = {}) => ({ op: 'add' as const, name, tag, parent: 'tv', index: 99, attrs });
+    const sidecar = withStructure(emptySidecar(), [
+      { op: 'add', name: 'tv', tag: 'lv_tabview', parent: null, index: 0 },
+      add('p0', 'lv_tabview-tab'), add('p1', 'lv_tabview-tab'),
+      add('b0', 'lv_tabview-tab_button', { index: 0 }), add('b1', 'lv_tabview-tab_button', { index: 1 }),
+    ]);
+    const after = withoutAddedWidget(sidecar, 'p0');
+    expect((after.structure ?? []).map((op) => op.name)).toEqual(['tv', 'p1', 'b0']);
+  });
+
+  it('removes only the buttons left without a page, and what is inside them', () => {
+    const add = (name: string, tag: string, parent: string, attrs: Record<string, string | number | boolean> = {}) => ({ op: 'add' as const, name, tag, parent, index: 99, attrs });
+    const sidecar = withStructure(emptySidecar(), [
+      { op: 'add', name: 'tv', tag: 'lv_tabview', parent: null, index: 0 },
+      add('p0', 'lv_tabview-tab', 'tv'), add('p1', 'lv_tabview-tab', 'tv'), add('p2', 'lv_tabview-tab', 'tv'),
+      add('b0', 'lv_tabview-tab_button', 'tv', { index: 0 }), add('b1', 'lv_tabview-tab_button', 'tv', { index: 1 }), add('b2', 'lv_tabview-tab_button', 'tv', { index: 2 }),
+      add('icon', 'lv_obj', 'b2'),
+    ]);
+    sidecar.nodes['icon'] = { attrs: { width: 4 } };
+    const names = (s: typeof sidecar) => (s.structure ?? []).map((op) => op.name);
+    // Page p2 goes: only b2 (index 2) is left without a page, and its icon and the icon's override go with it.
+    const afterP2 = withoutAddedWidget(sidecar, 'p2');
+    expect(names(afterP2)).toEqual(['tv', 'p0', 'p1', 'b0', 'b1']);
+    expect(afterP2.nodes).not.toHaveProperty('icon');
+    // b2 taken back first, then p2: b1 still has its page p1, so it stays.
+    expect(names(withoutAddedWidget(withoutAddedWidget(sidecar, 'b2'), 'p2'))).toEqual(['tv', 'p0', 'p1', 'b0', 'b1']);
+    // A tab view from the page may have pages the sidecar does not know about: its buttons stay.
+    const native = withStructure(emptySidecar(), [add('p', 'lv_tabview-tab', 'pageTabs'), add('b', 'lv_tabview-tab_button', 'pageTabs', { index: 1 })]);
+    expect(names(withoutAddedWidget(native, 'p'))).toEqual(['b']);
   });
 });
 

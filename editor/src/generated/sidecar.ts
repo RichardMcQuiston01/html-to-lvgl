@@ -38,11 +38,11 @@ export interface AddOperation {
   op: 'add';
   name: string;
   /**
-   * An LVGL widget tag such as lv_label.
+   * An LVGL widget tag such as lv_label, or one part of a widget such as lv_tabview-tab (the widget, a hyphen, the part). Only the parts of lv_tabview can be added.
    */
   tag: string;
   /**
-   * The name of the widget that holds it, or null for the page. Only lv_obj and lv_button (and the page) can hold widgets.
+   * The name of the widget that holds it, or null for the page. Only lv_obj, lv_button, lv_tabview (for its own parts), a tab page and a tab button (and the page) can hold widgets.
    */
   parent: string | null;
   index: number;

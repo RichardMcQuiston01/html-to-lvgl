@@ -1,4 +1,4 @@
-import { acceptsChildren, applyStructure, type StructureNode } from '../../../src/overrides-structure.mjs';
+import { acceptsChildren, applyStructure, canHold, whyBadOrder, whyNotHold, type StructureNode } from '../../../src/overrides-structure.mjs';
 import { nodeName } from './irTree';
 import { withStructure } from './sidecar';
 import type { IrNode, SidecarOverrides, StructureOperation } from './types';
@@ -106,6 +106,16 @@ export function withAddedWidgets(sidecar: SidecarOverrides, operations: readonly
 export function withoutAddedWidget(sidecar: SidecarOverrides, name: string): SidecarOverrides {
   const gone = new Set<string>([name]);
   const operations = sidecar.structure ?? [];
+  // A tab page that goes takes the tab buttons it leaves without a page. Buttons are numbered by their
+  // pages, and one past the last page is dropped by the converter. Only a tab view this sidecar added is
+  // known in full: a tab view from the page may have pages of its own, so its buttons are left alone.
+  const removedPage = operations.find((op): op is AddOperation => op.op === 'add' && op.name === name && op.tag === 'lv_tabview-tab');
+  if (removedPage !== undefined && removedPage.parent !== null && operations.some((op) => op.op === 'add' && op.name === removedPage.parent && op.tag === 'lv_tabview')) {
+    const pagesLeft = operations.filter((op) => op.op === 'add' && op.parent === removedPage.parent && op.tag === 'lv_tabview-tab' && op.name !== name).length;
+    for (const op of operations) {
+      if (op.op === 'add' && op.parent === removedPage.parent && op.tag === 'lv_tabview-tab_button' && Number(op.attrs?.['index'] ?? 0) >= pagesLeft) gone.add(op.name);
+    }
+  }
   // Widgets added inside a removed one go with it; repeat until nothing new joins.
   for (let changed = true; changed; ) {
     changed = false;
@@ -159,6 +169,11 @@ function checkTarget(view: IrNode, name: string, parentNode: IrNode, parentName:
   if (parentName === undefined) return { ok: false, reason: 'that widget has no name, so a move into it cannot be saved (give it a data-lv-name)' };
   if (parentNode === moving || containsName(moving, parentName ?? '\u0000')) return { ok: false, reason: `${parentName ?? 'the page'} is inside ${name}, so ${name} cannot go there` };
   if (!acceptsChildren(parentNode.tag)) return { ok: false, reason: `${parentName ?? 'the page'} is a ${parentNode.tag}, which cannot hold other widgets` };
+  if (moving.tag.includes('-') && current.parent !== parentNode) return { ok: false, reason: `${name} is a ${moving.tag}, which stays in the tab view it was made for: its buttons are numbered by its pages` };
+  const why = whyNotHold(parentNode.tag, moving.tag);
+  if (why !== null) return { ok: false, reason: `${name} cannot go in ${parentName ?? 'the page'}: ${why}` };
+  const order = whyBadOrder(parentNode.tag, moving.tag, parentNode.children.filter((c) => c !== moving), index);
+  if (order !== null) return { ok: false, reason: `${name} cannot go there: ${order}` };
   return { ok: true, parent: parentName, index, unchanged: current.parent === parentNode && current.index === index };
 }
 
@@ -205,9 +220,13 @@ export function planStep(view: IrNode, name: string, step: Step): MovePlan {
   if (parentName === undefined) return { ok: false, reason: 'its parent has no name, so a move cannot be saved (give the parent a data-lv-name)' };
   switch (step) {
     case 'up':
-      return index === 0 ? { ok: false, reason: 'already first' } : { ok: true, parent: parentName, index: index - 1, unchanged: false };
-    case 'down':
-      return index === parent.children.length - 1 ? { ok: false, reason: 'already last' } : { ok: true, parent: parentName, index: index + 1, unchanged: false };
+    case 'down': {
+      const target = step === 'up' ? index - 1 : index + 1;
+      if (target < 0) return { ok: false, reason: 'already first' };
+      if (target >= parent.children.length) return { ok: false, reason: 'already last' };
+      const order = whyBadOrder(parent.tag, parent.children[index]!.tag, parent.children.filter((_, i) => i !== index), target);
+      return order === null ? { ok: true, parent: parentName, index: target, unchanged: false } : { ok: false, reason: `it cannot go there: ${order}` };
+    }
     case 'out': {
       if (parentName === null) return { ok: false, reason: 'already directly on the page' };
       const holder = positionOf(view, parentName);
@@ -244,14 +263,24 @@ export function addOperations(kind: WidgetKind, parent: string | null, index: nu
   return operations;
 }
 
-/** Where a new widget goes when `selected` is selected: inside it if it can hold widgets, else right after it. */
-export function insertionPoint(view: IrNode, selectedName: string | null): { parent: string | null; parentNode: IrNode; index: number } | null {
+/**
+ * Where a new widget goes when `selected` is selected: inside it if it can hold
+ * a widget with tag `childTag`, else right after it, else after the nearest
+ * holder around it that can (a tab view takes only its own parts, so a widget
+ * added with a tab page selected goes after the whole tab view).
+ */
+export function insertionPoint(view: IrNode, selectedName: string | null, childTag = 'lv_obj'): { parent: string | null; parentNode: IrNode; index: number } | null {
   if (selectedName !== null) {
     const holder = findByName(view, selectedName);
-    if (holder !== null && acceptsChildren(holder.tag)) return { parent: selectedName, parentNode: holder, index: holder.children.length };
-    const position = positionOf(view, selectedName);
-    if (position !== null && position.parentName !== undefined) return { parent: position.parentName, parentNode: position.parent, index: position.index + 1 };
-    if (position !== null) return null; // the parent has no name: nothing can be added next to it
+    if (holder !== null && canHold(holder.tag, childTag)) return { parent: selectedName, parentNode: holder, index: holder.children.length };
+    let name: string | null = selectedName;
+    while (name !== null) {
+      const position = positionOf(view, name);
+      if (position === null) break;
+      if (position.parentName === undefined) return null; // the parent has no name: nothing can be added next to it
+      if (position.parentName === null || canHold(position.parent.tag, childTag)) return { parent: position.parentName, parentNode: position.parent, index: position.index + 1 };
+      name = position.parentName;
+    }
   }
   return { parent: null, parentNode: view, index: view.children.length };
 }

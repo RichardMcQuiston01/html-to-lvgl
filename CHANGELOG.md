@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-29
+
+The converter's behavior changes in one place: a sidecar's structure `add` and `move` now accept a native tab view and its parts (they were refused before), and refuse a tab button placed before a tab page. Nothing else in the converter or the command line changes, and output for existing sidecars is identical, except that a sidecar with an `lv_tabview` tag in a structure `add`, which the validator used to reject, is now accepted. The editor (`editor/`, not published) gets native Tabs and Bottom navigation.
+
+**Upgrading:** nothing is required.
+
+### Added
+
+- **A sidecar can add a native tab view.** A structure `add` now accepts `lv_tabview` and its three part tags, `lv_tabview-tab_bar`, `lv_tabview-tab` and `lv_tabview-tab_button` (the tag pattern allows one hyphenated part). A part goes only inside a tab view and a tab view holds only its parts; a tab page holds ordinary widgets and a tab button holds icons. A tab page or button stays in the tab view it was made for, because its buttons are numbered by its pages. Every tab page comes before every tab button (the C and MicroPython output gets a button by its index when it reaches it). An operation that breaks either rule is skipped with an `OVERRIDE_STRUCTURE_INVALID` diagnostic that says why. New exports in `src/overrides-structure.mjs`: `PART_PARENTS`, `isPartTag`, `whyNotHold`, `whyBadOrder` and `canHold`.
+- **The editor's Tabs and Bottom navigation components are a native tab view**, not plain-widget look-alikes: the tab view makes the bar, the pages and the checked state, so a tap switches tabs in every output format. App bar with tabs stays plain widgets, because its tabs switch panels elsewhere on the page through subjects the sidecar cannot add. Adding a widget with a tab view or a tab bar selected puts it after the tab view.
+
+### Fixed
+
+- **The sidecar JSON Schema accepts the native tab view's part tags** (`src/schemas/sidecar.schema.json`, and the editor's generated type), so a sidecar saved after adding Tabs passes the published schema as well as `validateOverrides`.
+- **A tab button whose page was removed is dropped**, with an `OVERRIDE_STRUCTURE_INVALID` diagnostic (`dropOrphanTabButtons`, exported from `src/overrides-structure.mjs`). Buttons are numbered by their pages, and the C and MicroPython output asks for a button by its number, so one without a page asked for a widget that does not exist. In the editor, taking back an added tab page also takes back the last tab button.
+
 ## [0.14.0] - 2026-12-16
 
 Nothing in the converter or the command line changes: this release is all in the editor (`editor/`, which is not published). The only traces in the npm package are three small files under `src/` that the editor imports: two type declarations, `src/sidecar-store.d.mts` and `src/fonts-dir.d.mts`, and a new browser-safe module with its types, `src/component-builders.mjs` and `.d.mts`. Nothing in the converter or the command line imports them. (`src/ir-core.d.mts` also gains the type of `stringifyIr`, which already existed.) The package's own output is identical to 0.13.0.
