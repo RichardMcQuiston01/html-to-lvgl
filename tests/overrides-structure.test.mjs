@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { applyStructure, validateStructure, acceptsChildren, canHold, whyBadOrder, whyNotHold, isPartTag, CONTAINER_TAGS, TAG_PATTERN } from '../src/overrides-structure.mjs';
+import { applyStructure, validateStructure, acceptsChildren, canHold, dropOrphanTabButtons, whyBadOrder, whyNotHold, isPartTag, CONTAINER_TAGS, TAG_PATTERN } from '../src/overrides-structure.mjs';
 import { applyOverrides, validateOverrides, requiredVersion, loadOverrides } from '../src/overrides.mjs';
 import { createDiagnostics } from '../src/diagnostics.mjs';
 import { readIrFile, emitFromIr } from '../src/ir.mjs';
@@ -186,6 +186,32 @@ test('a tab page or button stays in its own tab view', () => {
   assert.equal(diagnostics.list.length, 1);
   assert.match(diagnostics.list[0].message, /a1 is a lv_tabview-tab, which stays in the tab view it was made for/);
   assert.deepEqual(after.children[0].children.map((c) => c.attrs.name), ['a2', 'a1', 'ab']);
+});
+
+test('a tab button whose page was removed is dropped, with a diagnostic', () => {
+  const part = (tag, name, attrs = {}) => ({ tag, attrs: { name, ...attrs }, children: [] });
+  const view = { tag: 'view', attrs: {}, children: [
+    { tag: 'lv_tabview', attrs: { name: 'tv' }, children: [
+      part('lv_tabview-tab_bar', 'bar'), part('lv_tabview-tab', 'p0'), part('lv_tabview-tab', 'p1'), part('lv_tabview-tab', 'p2'),
+      part('lv_tabview-tab_button', 'b0', { index: 0 }), part('lv_tabview-tab_button', 'b1', { index: 1 }), part('lv_tabview-tab_button', 'b2', { index: 2 }),
+    ] },
+  ] };
+  const diagnostics = { list: [], add(d) { this.list.push(d); } };
+  const after = applyOverrides(view, { version: 2, structure: [], nodes: { p1: { remove: true } } }, { diagnostics });
+  assert.deepEqual(after.children[0].children.map((c) => c.attrs.name), ['bar', 'p0', 'p2', 'b0', 'b1']);
+  assert.equal(diagnostics.list.length, 1);
+  assert.match(diagnostics.list[0].message, /"b2" \(index 2\) was dropped: "tv" has 2 tab pages/);
+  // An override can move a button onto a page that is there: the button is not dropped before the override runs.
+  const lone = { tag: 'view', attrs: {}, children: [{ tag: 'lv_tabview', attrs: { name: 'tv' }, children: [] }] };
+  const kept = applyOverrides(lone, { version: 2, structure: [
+    { op: 'add', name: 'p0', tag: 'lv_tabview-tab', parent: 'tv', index: 0 },
+    { op: 'add', name: 'b', tag: 'lv_tabview-tab_button', parent: 'tv', index: 1, attrs: { index: 1 } },
+  ], nodes: { b: { attrs: { index: 0 } } } });
+  assert.deepEqual(kept.children[0].children.map((c) => [c.attrs.name, c.attrs.index]), [['p0', undefined], ['b', 0]]);
+  // A tab view with every page keeps every button, and a sidecar with nothing to change returns the tree as it was.
+  const quiet = { list: [], add(d) { this.list.push(d); } };
+  assert.equal(dropOrphanTabButtons(structuredClone(view), { diagnostics: quiet }).children[0].children.length, 7);
+  assert.equal(quiet.list.length, 0);
 });
 
 /* ------------------------------------------------------------------- apply */

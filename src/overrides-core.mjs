@@ -25,7 +25,7 @@
  *
  * This module is pure (no browser) apart from loadOverrides() reading a file.
  */
-import { applyStructure, validateStructure } from './overrides-structure.mjs';
+import { applyStructure, dropOrphanTabButtons, validateStructure } from './overrides-structure.mjs';
 
 /** The oldest version: attribute overrides and removals only. */
 export const OVERRIDES_VERSION = 1;
@@ -140,7 +140,7 @@ export function applyOverrides(view, overrides, { diagnostics = null, file } = {
   // Structure first (adds and moves), so the per-widget overrides below can target an added widget.
   const structure = Array.isArray(overrides.structure) ? overrides.structure : [];
   if (structure.length > 0) view = applyStructure(view, structure, { diagnostics, file });
-  if (!isPlainObject(overrides.nodes) || Object.keys(overrides.nodes).length === 0) return view;
+  if (!isPlainObject(overrides.nodes) || Object.keys(overrides.nodes).length === 0) return structure.length > 0 ? dropOrphanTabButtons(view, { diagnostics, file }) : view;
   const nodes = overrides.nodes;
   const names = collectNames(view);
   const source = file ? { file } : null;
@@ -189,5 +189,7 @@ export function applyOverrides(view, overrides, { diagnostics = null, file } = {
     }
     return { ...node, attrs: { ...attrs }, children: node.children.map(rebuild).filter(Boolean) };
   };
-  return rebuild(view);
+  // A removed tab page takes its number with it: drop the button that no page backs any more.
+  const rebuilt = rebuild(view);
+  return rebuilt === null ? rebuilt : dropOrphanTabButtons(rebuilt, { diagnostics, file });
 }

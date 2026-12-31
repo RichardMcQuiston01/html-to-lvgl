@@ -30,6 +30,8 @@ const cases = [
   ['unknown op', { version: 2, nodes: {}, structure: [{ op: 'rotate' }] }, false],
   ['add without a tag', { version: 2, nodes: {}, structure: [{ op: 'add', name: 'n', parent: null, index: 0 }] }, false],
   ['add with a bad tag', { version: 2, nodes: {}, structure: [{ op: 'add', name: 'n', tag: 'label', parent: null, index: 0 }] }, false],
+  ['native tab view parts', { version: 2, nodes: {}, structure: [{ op: 'add', name: 'tv', tag: 'lv_tabview', parent: null, index: 0 }, { op: 'add', name: 'pg', tag: 'lv_tabview-tab', parent: 'tv', index: 0, attrs: { text: 'One' } }, { op: 'add', name: 'bt', tag: 'lv_tabview-tab_button', parent: 'tv', index: 1, attrs: { index: 0 } }] }, true],
+  ['a tag with two hyphens', { version: 2, nodes: {}, structure: [{ op: 'add', name: 'n', tag: 'lv_a-b-c', parent: null, index: 0 }] }, false],
   ['bad name', { version: 2, nodes: {}, structure: [{ op: 'move', name: '1a', parent: null, index: 0 }] }, false],
   ['negative index', { version: 2, nodes: {}, structure: [{ op: 'move', name: 'a', parent: null, index: -1 }] }, false],
   ['fractional index', { version: 2, nodes: {}, structure: [{ op: 'move', name: 'a', parent: null, index: 0.5 }] }, false],
