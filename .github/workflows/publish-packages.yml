@@ -26,8 +26,11 @@ on:
         type: boolean
         default: true
 
+# id-token: write lets the job ask GitHub for an OIDC token, which npm accepts
+# in place of a stored token (npm "trusted publishing"; see DEVELOPMENT.md).
 permissions:
   contents: read
+  id-token: write
 
 # Shares publish.yml's group name, so a core publish and a plugin publish can
 # never run at the same time (the plugin check reads the core's npm version).
@@ -126,6 +129,11 @@ jobs:
 
       - run: npm test
 
+      # Trusted publishing needs npm 11.5.1 or newer; do not pin it lower.
+      # Runs on dry runs too, so a manual check uses the tool a release uses.
+      - name: Use a current npm
+        run: npm install -g npm@latest
+
       - name: Publish (dry run)
         if: github.event_name == 'workflow_dispatch'
         env:
@@ -137,5 +145,3 @@ jobs:
       - name: Publish
         if: github.event_name == 'push'
         run: npm publish -w "${{ steps.pkg.outputs.name }}" --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

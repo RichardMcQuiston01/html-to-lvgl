@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **npm publishing uses trusted publishing (OIDC)** instead of an `NPM_TOKEN` secret. Both publish workflows ask GitHub for a short-lived identity (`id-token: write`) and install the latest npm first; each package needs a trusted publisher entry on npmjs.com (see `DEVELOPMENT.md`). Nothing in the package changes.
+
 ## [0.15.0] - 2026-12-29
 
 The converter's behavior changes in one place: a sidecar's structure `add` and `move` now accept a native tab view and its parts (they were refused before), and refuse a tab button placed before a tab page. Nothing else in the converter or the command line changes, and output for existing sidecars is identical, except that a sidecar with an `lv_tabview` tag in a structure `add`, which the validator used to reject, is now accepted. The editor (`editor/`, not published) gets native Tabs and Bottom navigation.

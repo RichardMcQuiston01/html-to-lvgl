@@ -75,9 +75,8 @@ const GUARDS = [
   ['npm ci', /^\s+- run: npm ci$/m],
   ['playwright install', /npx playwright install --with-deps chromium/],
   ['npm test', /^\s+- run: npm test$/m],
-  ['publishes with the NPM_TOKEN secret', /NODE_AUTH_TOKEN: \$\{\{ secrets\.NPM_TOKEN \}\}/],
   ['serialises publishes', /concurrency:\n {2}group: publish-npm\n {2}cancel-in-progress: false/],
-  ['read-only token permissions', /permissions:\n {2}contents: read/],
+  ['read-only contents plus an OIDC token for trusted publishing', /permissions:\n {2}contents: read\n {2}id-token: write/],
   ['pins actions by commit', /actions\/checkout@[0-9a-f]{40}/],
   ['uses the npm registry', /registry-url: 'https:\/\/registry\.npmjs\.org'/],
 ];
@@ -91,10 +90,19 @@ for (const [name, workflow] of [['publish.yml', core], ['publish-packages.yml', 
     assert.deepEqual(order, [...order].sort((a, b) => a - b));
   });
 
-  test(`${name}: npm publish only ever sees the token in the real publish step`, () => {
-    assert.equal(workflow.match(/NPM_TOKEN/g).length, 1);
-    const step = workflow.slice(workflow.lastIndexOf('- name: Publish\n') >= 0 ? workflow.lastIndexOf('- name: Publish\n') : workflow.lastIndexOf('- run: npm publish'));
-    assert.match(step, /NODE_AUTH_TOKEN/);
+  test(`${name}: publishes with trusted publishing, so no npm token is stored or used`, () => {
+    assert.doesNotMatch(workflow, /NPM_TOKEN|NODE_AUTH_TOKEN|secrets\./, 'no npm token secret');
+    assert.equal(workflow.match(/^ +id-token: write/gm).length, 1, 'the OIDC permission is granted once');
+    assert.doesNotMatch(workflow, /--provenance/, 'provenance is attached by trusted publishing itself');
+  });
+}
+
+for (const [name, workflow] of [['publish.yml', core], ['publish-packages.yml', plugins]]) {
+  test(`${name}: installs a current npm before publishing (trusted publishing needs 11.5.1+)`, () => {
+    const i = workflow.indexOf('npm install -g npm@latest');
+    assert.ok(i > workflow.indexOf('run: npm test'), 'after the tests');
+    const first = workflow.search(/- name: Publish \(dry run\)|- run: npm publish/);
+    assert.ok(first >= 0 && i < first, 'before the first publish, dry run included');
   });
 }
 
@@ -122,7 +130,7 @@ test('publish-packages.yml: tag-only guards, and a manual run can never publish'
   assert.match(real, /if: github\.event_name == 'push'/);
   const dry = plugins.slice(plugins.indexOf('- name: Publish (dry run)'), plugins.indexOf('- name: Publish\n'));
   assert.match(dry, /if: github\.event_name == 'workflow_dispatch'/);
-  assert.doesNotMatch(dry, /NODE_AUTH_TOKEN|secrets\./, 'a dry run never receives the token');
+  assert.doesNotMatch(dry, /NODE_AUTH_TOKEN|secrets\./, 'a dry run never receives a token');
 });
 
 test('both workflows share a concurrency group so core and plugin publishes never overlap', () => {
