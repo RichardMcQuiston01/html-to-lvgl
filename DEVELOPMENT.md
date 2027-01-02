@@ -43,7 +43,9 @@ This project pins LVGL v9.4.0. It is the last release with the `lv_xml` runtime 
 4. Merge the pull request into `main`.
 5. Create a tag on the merge commit, such as `0.3.0` (or `v0.3.0`), and push it.
 
-Pushing a version tag runs `.github/workflows/publish.yml`. The workflow stops if the tag's commit is not on `main`, or if the tag does not match the version in `package.json`. Then it runs the tests and `npm publish`. The workflow needs an `NPM_TOKEN` secret.
+Pushing a version tag runs `.github/workflows/publish.yml`. The workflow stops if the tag's commit is not on `main`, or if the tag does not match the version in `package.json`. Then it runs the tests and `npm publish`.
+
+Publishing uses npm trusted publishing (OIDC), so the repository holds no npm token. The workflow asks GitHub for a short-lived identity (`id-token: write`), and npm accepts it because each package lists the workflow as a trusted publisher. Set it up once per package on npmjs.com: open the package, go to **Settings**, then **Trusted Publisher**, choose **GitHub Actions**, and enter owner `RichardMcQuiston01`, repository `html-to-lvgl`, and the workflow file name (`publish.yml` for the core, `publish-packages.yml` for each plugin). Leave the environment blank. If you rename a workflow file, update the entry on npmjs.com. The publish step needs npm 11.5.1 or newer, so both workflows install the latest npm first. Provenance is attached automatically.
 
 ### Plugin packages
 
@@ -65,13 +67,13 @@ To release a plugin:
 2. Open a pull request, wait for CI, and merge it into `main`.
 3. Tag the merge commit `vue-vX.Y.Z` or `mui-vX.Y.Z` and push the tag.
 
-The workflow stops if the tag's commit is not on `main`, or if the version after `vue-v` / `mui-v` differs from that package's `package.json`. Then it installs a test typeface, runs `npm ci`, installs Chromium, runs `npm test`, and runs `npm publish -w <package> --access public`. Provenance is not enabled for the core or the plugins.
+The workflow stops if the tag's commit is not on `main`, or if the version after `vue-v` / `mui-v` differs from that package's `package.json`. Then it installs a test typeface, runs `npm ci`, installs Chromium, runs `npm test`, and runs `npm publish -w <package> --access public`. Publishing uses trusted publishing, as for the core.
 
 Before the first publish of each new package:
 
-- Check that the `NPM_TOKEN` secret can publish the two new package names. A token limited to one package, or a granular token that does not cover `@richardmcquiston01/html-to-lvgl-vue` and `@richardmcquiston01/html-to-lvgl-mui`, is refused by npm at the very end of a run. Widen it (or create a token that covers the whole `@richardmcquiston01` scope) before tagging.
+- Add a trusted publisher for each new package on npmjs.com (see the core section above), with workflow `publish-packages.yml`. A package that does not exist yet cannot have one: publish its first version by hand with `npm publish --access public`, then add the trusted publisher, and use tags from then on. Without the entry, npm refuses the publish at the very end of a run.
 - The first publish of a scoped package must be public: the workflow passes `--access public`, and each `package.json` sets `publishConfig.access`.
-- Run a dry run first. In GitHub, open Actions, choose "Publish plugin packages to npm", click "Run workflow", pick the package (`vue`, `mui` or `core`) and leave "Dry run" ticked. It runs every check and the full test suite, then `npm publish --dry-run`. A manual run never publishes and never sees the token. The plugin checks fail until the core 0.8.0 is on npm, which is the intended order.
+- Run a dry run first. In GitHub, open Actions, choose "Publish plugin packages to npm", click "Run workflow", pick the package (`vue`, `mui` or `core`) and leave "Dry run" ticked. It runs every check and the full test suite, then `npm publish --dry-run`. A manual run never publishes. The plugin checks fail until the core 0.8.0 is on npm, which is the intended order.
 - `npm test` includes `tests/publish-layout.test.mjs`, which packs the core and both plugins and converts the Vue and Material UI examples from the unpacked tarballs. Locally, `npm pack --dry-run` in each package directory lists what would be published.
 
 The repository's `.npmrc` sets `legacy-peer-deps=true`: the plugins peer-depend on core `>=0.8.0`, which is this repository, and without it `npm ci` would look for that version on npm and fail until it is published. It affects installs in this checkout only, not users of the packages.
