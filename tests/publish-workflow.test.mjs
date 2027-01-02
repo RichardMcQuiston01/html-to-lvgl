@@ -101,7 +101,8 @@ for (const [name, workflow] of [['publish.yml', core], ['publish-packages.yml', 
   test(`${name}: installs a current npm before publishing (trusted publishing needs 11.5.1+)`, () => {
     const i = workflow.indexOf('npm install -g npm@latest');
     assert.ok(i > workflow.indexOf('run: npm test'), 'after the tests');
-    assert.ok(i < workflow.lastIndexOf('npm publish'), 'before the publish');
+    const first = workflow.search(/- name: Publish \(dry run\)|- run: npm publish/);
+    assert.ok(first >= 0 && i < first, 'before the first publish, dry run included');
   });
 }
 

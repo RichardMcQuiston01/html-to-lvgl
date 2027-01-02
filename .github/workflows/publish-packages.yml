@@ -129,6 +129,11 @@ jobs:
 
       - run: npm test
 
+      # Trusted publishing needs npm 11.5.1 or newer; do not pin it lower.
+      # Runs on dry runs too, so a manual check uses the tool a release uses.
+      - name: Use a current npm
+        run: npm install -g npm@latest
+
       - name: Publish (dry run)
         if: github.event_name == 'workflow_dispatch'
         env:
@@ -136,11 +141,6 @@ jobs:
           PKG_KEY: ${{ steps.pkg.outputs.key }}
         run: |
           if [ "$PKG_KEY" = core ]; then npm publish --dry-run; else npm publish -w "$PKG_NAME" --dry-run; fi
-
-      # Trusted publishing needs npm 11.5.1 or newer; do not pin it lower.
-      - name: Use a current npm
-        if: github.event_name == 'push'
-        run: npm install -g npm@latest
 
       - name: Publish
         if: github.event_name == 'push'
